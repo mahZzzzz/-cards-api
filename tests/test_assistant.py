@@ -11,6 +11,13 @@ import app.main as main_module
 client = TestClient(main_module.app)
 
 
+@pytest.fixture(autouse=True)
+def authenticate_admin(admin_token):
+    client.headers["Authorization"] = f"Bearer {admin_token}"
+    yield
+    client.headers.pop("Authorization", None)
+
+
 def make_tool_call(
     name="search_cards",
     arguments='{"query": ""}',
@@ -417,7 +424,10 @@ def test_assistant_proposes_card_move_without_writing(monkeypatch):
     assert current["status"] == "spec"
 
 
-def test_assistant_proposes_comment_without_writing(monkeypatch):
+def test_assistant_proposes_comment_without_writing(
+    monkeypatch,
+    seeded_users,
+):
     card = client.post(
         "/cards",
         json={"title": "Comment card"},
@@ -437,10 +447,41 @@ def test_assistant_proposes_comment_without_writing(monkeypatch):
     assert response.json()["proposal"] == {
         "action": "add_comment",
         "card_id": card["id"],
-        "author": "Sam",
+        "author": seeded_users["admin"]["username"],
         "text": "Looks good.",
     }
     assert tool_result["proposal"]["text"] == "Looks good."
+
+    comments = client.get(f"/cards/{card['id']}/comments").json()
+    assert comments == []
+
+
+def test_assistant_comment_proposal_uses_authenticated_author(
+    monkeypatch,
+    seeded_users,
+):
+    card = client.post(
+        "/cards",
+        json={"title": "Spoofed proposal"},
+    ).json()
+
+    response, tool_result = run_single_proposal(
+        monkeypatch,
+        "propose_add_comment",
+        {
+            "card_id": card["id"],
+            "author": "Victim User",
+            "text": "Spoofed proposal",
+        },
+    )
+
+    assert response.status_code == 200
+
+    expected_author = seeded_users["admin"]["username"]
+    proposal = response.json()["proposal"]
+
+    assert proposal["author"] == expected_author
+    assert tool_result["proposal"]["author"] == expected_author
 
     comments = client.get(f"/cards/{card['id']}/comments").json()
     assert comments == []
@@ -754,3 +795,37 @@ def test_tool_limit_exhaustion_returns_no_proposal(monkeypatch):
 
     # No proposal may be confirmed, so the board must be untouched.
     assert client.get("/cards").json() == before
+
+
+def test_assistant_message_at_limit_is_accepted_and_preserved(monkeypatch):
+    message = "?" * 4000
+
+    def fake_chat_completion(messages, **kwargs):
+        assert messages[-1] == {"role": "user", "content": message}
+        return fake_response(content="ok")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fake_chat_completion,
+    )
+
+    response = client.post("/assistant/chat", json={"message": message})
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "ok"
+
+
+def test_assistant_message_over_limit_is_rejected_before_llm(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("LLM must not be called for an oversized message")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fail,
+    )
+
+    response = client.post("/assistant/chat", json={"message": "?" * 4001})
+
+    assert response.status_code == 422

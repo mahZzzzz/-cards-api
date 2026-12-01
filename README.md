@@ -52,6 +52,21 @@ Open the interactive API documentation:
 
 http://127.0.0.1:8000/docs
 
+### Runtime environment
+
+`APP_ENV` accepts `development`, `test` or `production` and defaults to
+`development`. Unknown values stop the app at startup.
+
+Deployments **must** set `APP_ENV=production`, which disables `/docs`,
+`/redoc` and `/openapi.json` and adds a restrictive
+`Content-Security-Policy` to API responses.
+
+`X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` are set by
+the API. HTTPS, HSTS (`Strict-Transport-Security`) and security headers for
+the static frontend must be configured at the reverse proxy that terminates
+TLS and serves `frontend/`; the app does not send HSTS because it cannot know
+whether a request arrived over HTTPS.
+
 ## Endpoints
 
 | Method | Endpoint | Description |
