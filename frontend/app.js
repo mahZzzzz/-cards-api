@@ -736,14 +736,17 @@ prdForm.addEventListener("submit", async (event) => {
 
       // Card title
       const title = document.createElement("h4");
+      title.dir = "auto";
       title.textContent = card.title;
 
       // Card goal
       const goal = document.createElement("p");
+      goal.dir = "auto";
       goal.textContent = card.goal;
 
       // Source section
       const source = document.createElement("small");
+      source.dir = "auto";
       source.textContent = `Source: ${card.prd_section}`;
 
       element.append(selectLabel, title, goal, source);
@@ -752,6 +755,7 @@ prdForm.addEventListener("submit", async (event) => {
 
     for (const ambiguity of breakdown.ambiguities) {
       const item = document.createElement("li");
+      item.dir = "auto";
       item.textContent = ambiguity;
       prdAmbiguities.appendChild(item);
     }
@@ -905,6 +909,7 @@ function appendAssistantMessage(text, sender) {
     const message = document.createElement("div");
 
     message.className = `assistant-message ${sender}`;
+    message.dir = "auto";
     message.textContent = text;
 
     assistantMessages.appendChild(message);
