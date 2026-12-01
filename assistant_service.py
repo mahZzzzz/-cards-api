@@ -195,13 +195,24 @@ class AddCommentProposal(BaseModel):
     text: str
 
 
+# Arabic letter variants that users commonly type instead of the Persian forms.
+# Applied only to search comparisons, never to stored or returned card text.
+_PERSIAN_SEARCH_VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
+
+
+def _normalize_for_search(text: str) -> str:
+    """Fold Arabic/Persian letter variants for matching only."""
+
+    return text.translate(_PERSIAN_SEARCH_VARIANTS).casefold()
+
+
 def search_cards_tool(
     query: str,
     cards: list[dict],
 ) -> list[dict]:
     """Search existing cards without changing them."""
 
-    query = query.strip().casefold()
+    query = _normalize_for_search(query.strip())
 
     if not query:
         return cards
@@ -209,8 +220,8 @@ def search_cards_tool(
     return [
         card
         for card in cards
-        if query in card["title"].casefold()
-        or query in card.get("description", "").casefold()
+        if query in _normalize_for_search(card["title"])
+        or query in _normalize_for_search(card.get("description", ""))
     ]
 
 

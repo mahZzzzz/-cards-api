@@ -160,9 +160,11 @@ async function loadCards() {
             cardElement.className = "card";
 
             const title = document.createElement("h3");
+            title.dir = "auto";
             title.textContent = card.title;
 
             const description = document.createElement("p");
+            description.dir = "auto";
             description.textContent = card.description || "";
 
             cardElement.appendChild(title);
@@ -260,9 +262,14 @@ async function showCardDetails(cardId) {
         detailsModal.dataset.cardId = card.id;
 
         document.getElementById("detail-id").textContent = card.id;
-        document.getElementById("detail-title").textContent = card.title;
-        document.getElementById("detail-description").textContent =
-            card.description || "No description";
+
+        const detailTitle = document.getElementById("detail-title");
+        detailTitle.dir = "auto";
+        detailTitle.textContent = card.title;
+
+        const detailDescription = document.getElementById("detail-description");
+        detailDescription.dir = "auto";
+        detailDescription.textContent = card.description || "No description";
         document.getElementById("detail-status").textContent =
             card.status.replaceAll("_", " ");
 
@@ -594,9 +601,11 @@ async function loadComments(cardId) {
             item.className = "comment-item";
 
             const author = document.createElement("strong");
+            author.dir = "auto";
             author.textContent = comment.author;
 
             const text = document.createElement("p");
+            text.dir = "auto";
             text.textContent = comment.text;
 
             item.appendChild(author);
