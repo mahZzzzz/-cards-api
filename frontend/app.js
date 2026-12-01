@@ -622,11 +622,10 @@ commentForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const cardId = detailsModal.dataset.cardId;
-    const author = document.getElementById("comment-author").value.trim();
     const text = document.getElementById("comment-text").value.trim();
 
-    if (!cardId || !author || !text) {
-        alert("Please enter your name and a comment.");
+    if (!cardId || !text) {
+        alert("Please enter a comment.");
         return;
     }
 
@@ -638,7 +637,7 @@ commentForm.addEventListener("submit", async (event) => {
                 headers: {
                     "Content-Type": "application/json"
                 },
-                body: JSON.stringify({ author, text })
+                body: JSON.stringify({ text })
             }
         );
 
@@ -967,7 +966,6 @@ async function submitProposal(proposal) {
         url = `${API_URL}/cards/${proposal.card_id}/comments`;
         method = "POST";
         body = {
-            author: proposal.author,
             text: proposal.text
         };
 

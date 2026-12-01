@@ -80,8 +80,14 @@ class Comment(BaseModel):
     text: str = Field(min_length=1)
 
 
-class CommentCreate(Comment):
-    pass
+class CommentCreate(BaseModel):
+    """Request payload for a comment.
+
+    The author is always derived from the authenticated user, never from
+    the request body. Any ``author`` sent by old clients is ignored.
+    """
+
+    text: str = Field(min_length=1)
 
 
 class CommentRead(Comment):

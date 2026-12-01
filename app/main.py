@@ -296,7 +296,7 @@ async def create_comment(
     new_comment = CommentRead(
         id=next_comment_id,
         card_id=card_id,
-        author=comment.author,
+        author=_user["username"],
         text=comment.text
     )
 
@@ -420,6 +420,7 @@ async def assistant_chat(
             answer_board_request,
             request.message,
             current_cards,
+            _user["username"],
         )
 
     except Exception as error:

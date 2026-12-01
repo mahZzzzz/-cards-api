@@ -165,7 +165,7 @@ def test_expired_token_returns_401_and_is_removed(seeded_users):
     assert stored == 0
 
 
-def test_member_can_manage_cards_and_comments(member_client):
+def test_member_can_manage_cards_and_comments(seeded_users, member_client):
     created = member_client.post(
         "/cards",
         json={"title": "Member card", "description": "Allowed"},
@@ -186,10 +186,29 @@ def test_member_can_manage_cards_and_comments(member_client):
         json={"author": "Sam", "text": "Member comment"},
     )
     assert comment.status_code == 201
+    assert comment.json()["author"] == seeded_users["member"]["username"]
 
     assert member_client.get("/cards").status_code == 200
     assert member_client.get(f"/cards/{card_id}").status_code == 200
     assert member_client.get(f"/cards/{card_id}/comments").status_code == 200
+
+
+def test_comment_author_cannot_be_spoofed_by_member(
+    seeded_users,
+    member_client,
+):
+    card_id = member_client.post(
+        "/cards",
+        json={"title": "Member author spoofing"},
+    ).json()["id"]
+
+    comment = member_client.post(
+        f"/cards/{card_id}/comments",
+        json={"author": "test-admin", "text": "Spoofed comment"},
+    )
+
+    assert comment.status_code == 201
+    assert comment.json()["author"] == seeded_users["member"]["username"]
 
 
 def test_member_cannot_delete_card(admin_client, member_client):

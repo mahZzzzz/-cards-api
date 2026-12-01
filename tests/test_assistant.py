@@ -424,7 +424,10 @@ def test_assistant_proposes_card_move_without_writing(monkeypatch):
     assert current["status"] == "spec"
 
 
-def test_assistant_proposes_comment_without_writing(monkeypatch):
+def test_assistant_proposes_comment_without_writing(
+    monkeypatch,
+    seeded_users,
+):
     card = client.post(
         "/cards",
         json={"title": "Comment card"},
@@ -444,10 +447,41 @@ def test_assistant_proposes_comment_without_writing(monkeypatch):
     assert response.json()["proposal"] == {
         "action": "add_comment",
         "card_id": card["id"],
-        "author": "Sam",
+        "author": seeded_users["admin"]["username"],
         "text": "Looks good.",
     }
     assert tool_result["proposal"]["text"] == "Looks good."
+
+    comments = client.get(f"/cards/{card['id']}/comments").json()
+    assert comments == []
+
+
+def test_assistant_comment_proposal_uses_authenticated_author(
+    monkeypatch,
+    seeded_users,
+):
+    card = client.post(
+        "/cards",
+        json={"title": "Spoofed proposal"},
+    ).json()
+
+    response, tool_result = run_single_proposal(
+        monkeypatch,
+        "propose_add_comment",
+        {
+            "card_id": card["id"],
+            "author": "Victim User",
+            "text": "Spoofed proposal",
+        },
+    )
+
+    assert response.status_code == 200
+
+    expected_author = seeded_users["admin"]["username"]
+    proposal = response.json()["proposal"]
+
+    assert proposal["author"] == expected_author
+    assert tool_result["proposal"]["author"] == expected_author
 
     comments = client.get(f"/cards/{card['id']}/comments").json()
     assert comments == []

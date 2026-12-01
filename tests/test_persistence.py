@@ -32,7 +32,7 @@ def create_card(title="Persisted card", description="Stored in SQLite"):
     return response.json()
 
 
-def test_cards_comments_status_and_assignee_survive_restart():
+def test_cards_comments_status_and_assignee_survive_restart(seeded_users):
     card = create_card()
     card_id = card["id"]
 
@@ -62,7 +62,7 @@ def test_cards_comments_status_and_assignee_survive_restart():
         {
             "id": comment_id,
             "card_id": card_id,
-            "author": "Sam",
+            "author": seeded_users["admin"]["username"],
             "text": "Please keep this comment.",
         }
     ]

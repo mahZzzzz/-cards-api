@@ -23,7 +23,7 @@ def authenticated_client(admin_token):
     yield client
 
 
-def test_add_comment_to_card():
+def test_add_comment_to_card(seeded_users):
 
     # Create a card
     response = client.post(
@@ -50,8 +50,38 @@ def test_add_comment_to_card():
 
     comment = response.json()
 
-    assert comment["author"] == "Test User"
+    assert comment["author"] == seeded_users["admin"]["username"]
     assert comment["text"] == "Please add input validation."
+
+
+def test_comment_author_cannot_be_spoofed(seeded_users):
+
+    response = client.post(
+        "/cards",
+        json={
+            "title": "Author spoofing",
+            "description": "Comment author must come from the session"
+        }
+    )
+
+    assert response.status_code == 201
+    card_id = response.json()["id"]
+
+    response = client.post(
+        f"/cards/{card_id}/comments",
+        json={
+            "author": "Victim User",
+            "text": "Spoofed comment"
+        }
+    )
+
+    assert response.status_code == 201
+    assert response.json()["author"] == seeded_users["admin"]["username"]
+
+    stored = client.get(f"/cards/{card_id}/comments").json()
+    assert [comment["author"] for comment in stored] == [
+        seeded_users["admin"]["username"]
+    ]
 
 
 def test_cannot_comment_on_nonexistent_card():
@@ -68,7 +98,7 @@ def test_cannot_comment_on_nonexistent_card():
     assert response.json()["detail"] == "Card not found"
 
 
-def test_list_card_comments():
+def test_list_card_comments(seeded_users):
 
     # Create a card
     response = client.post(
@@ -101,7 +131,7 @@ def test_list_card_comments():
     comments = response.json()
 
     assert len(comments) == 1
-    assert comments[0]["author"] == "Test User"
+    assert comments[0]["author"] == seeded_users["admin"]["username"]
     assert comments[0]["text"] == "Please add input validation."
 
 
@@ -109,7 +139,7 @@ def test_list_card_comments():
     "payload",
     [
         {"author": "Test User", "text": ""},
-        {"author": "", "text": "This is a comment."},
+        {"text": ""},
     ],
 )
 def test_reject_invalid_comment(payload):

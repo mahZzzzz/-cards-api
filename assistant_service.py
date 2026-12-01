@@ -155,16 +155,12 @@ PROPOSE_ADD_COMMENT_TOOL = {
                     "type": "integer",
                     "description": "ID of an existing card.",
                 },
-                "author": {
-                    "type": "string",
-                    "description": "Comment author name.",
-                },
                 "text": {
                     "type": "string",
                     "description": "Comment text.",
                 },
             },
-            "required": ["card_id", "author", "text"],
+            "required": ["card_id", "text"],
             "additionalProperties": False,
         },
     },
@@ -300,6 +296,7 @@ def _build_move_card_proposal(
 def _build_add_comment_proposal(
     arguments: dict,
     cards_by_id: dict[int, dict],
+    author: str | None,
 ) -> dict:
     card_id = arguments.get("card_id")
 
@@ -309,14 +306,16 @@ def _build_add_comment_proposal(
     if card_id not in cards_by_id:
         raise ValueError(f"Card {card_id} not found")
 
+    if not isinstance(author, str) or not author.strip():
+        raise ValueError("An authenticated author is required")
+
     comment = CommentCreate.model_validate({
-        "author": arguments.get("author"),
         "text": arguments.get("text"),
     })
 
     return AddCommentProposal(
         card_id=card_id,
-        author=comment.author,
+        author=author,
         text=comment.text,
     ).model_dump(mode="json")
 
@@ -325,6 +324,7 @@ def _build_proposal(
     tool_name: str,
     arguments: dict,
     cards_by_id: dict[int, dict],
+    author: str | None,
 ) -> dict:
     if tool_name == "propose_create_card":
         return _build_create_card_proposal(arguments)
@@ -333,7 +333,7 @@ def _build_proposal(
         return _build_move_card_proposal(arguments, cards_by_id)
 
     if tool_name == "propose_add_comment":
-        return _build_add_comment_proposal(arguments, cards_by_id)
+        return _build_add_comment_proposal(arguments, cards_by_id, author)
 
     raise ValueError("Unknown tool")
 
@@ -341,8 +341,12 @@ def _build_proposal(
 def answer_board_request(
     question: str,
     cards: list[dict],
+    author: str | None = None,
 ) -> tuple[str, dict | None]:
-    """Answer a board request and return an optional write proposal."""
+    """Answer a board request and return an optional write proposal.
+
+    ``author`` is the authenticated username used for comment proposals.
+    """
 
     if not question.strip():
         raise ValueError("Question cannot be empty")
@@ -417,6 +421,7 @@ def answer_board_request(
                             tool_name,
                             arguments,
                             cards_by_id,
+                            author,
                         )
                         result = {
                             "proposal": proposal,
