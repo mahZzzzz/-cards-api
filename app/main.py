@@ -1,8 +1,9 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from app.auth import (
     ensure_bootstrap_admin,
     get_current_user,
@@ -27,6 +28,7 @@ from fastapi import File, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 import database
+from app.security_logging import log_security_event
 from importer import (
     MAX_OCR_PDF_PAGES,
     MAX_PDF_PAGES,
@@ -297,9 +299,19 @@ async def read_card(
 )
 async def delete_card(
     card_id: int,
-    _user: dict = Depends(require_admin),
+    request: Request,
+    user: dict = Depends(require_admin),
 ):
     if card_id not in cards:
+        log_security_event(
+            "card.delete.not_found",
+            outcome="failure",
+            request=request,
+            actor=user,
+            status=404,
+            level=logging.WARNING,
+            card_id=card_id,
+        )
         raise HTTPException(
             status_code=404,
             detail="Card not found"
@@ -315,6 +327,16 @@ async def delete_card(
         del comments[comment_id]
 
     del cards[card_id]
+
+    log_security_event(
+        "card.deleted",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=204,
+        card_id=card_id,
+    )
+
     return None
 
 

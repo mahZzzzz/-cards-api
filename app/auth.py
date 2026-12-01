@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 import database
 from app.models import LoginRequest, TokenResponse
+from app.security_logging import log_security_event
 
 
 router = APIRouter()
@@ -230,6 +232,7 @@ def _parse_timestamp(value: str | None) -> datetime | None:
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(
         bearer_scheme
     ),
@@ -237,17 +240,41 @@ def get_current_user(
     """Resolve the authenticated user from a bearer token."""
 
     if credentials is None or credentials.scheme.lower() != "bearer":
+        log_security_event(
+            "auth.token.rejected",
+            outcome="failure",
+            request=request,
+            status=401,
+            level=logging.WARNING,
+            reason="missing_credentials",
+        )
         raise _unauthorized("Not authenticated")
 
     session = database.get_session(hash_token(credentials.credentials))
 
     if session is None:
+        log_security_event(
+            "auth.token.rejected",
+            outcome="failure",
+            request=request,
+            status=401,
+            level=logging.WARNING,
+            reason="invalid_token",
+        )
         raise _unauthorized("Invalid or expired token")
 
     try:
         expires_at = datetime.fromisoformat(session["expires_at"])
     except (TypeError, ValueError):
         database.delete_session(session["token_hash"])
+        log_security_event(
+            "auth.token.rejected",
+            outcome="failure",
+            request=request,
+            status=401,
+            level=logging.WARNING,
+            reason="malformed_session",
+        )
         raise _unauthorized("Invalid or expired token")
 
     if expires_at.tzinfo is None:
@@ -255,6 +282,14 @@ def get_current_user(
 
     if expires_at <= _utcnow():
         database.delete_session(session["token_hash"])
+        log_security_event(
+            "auth.token.rejected",
+            outcome="failure",
+            request=request,
+            status=401,
+            level=logging.WARNING,
+            reason="expired_token",
+        )
         raise _unauthorized("Invalid or expired token")
 
     return {
@@ -264,10 +299,23 @@ def get_current_user(
     }
 
 
-def require_admin(user: dict = Depends(get_current_user)) -> dict:
+def require_admin(
+    request: Request,
+    user: dict = Depends(get_current_user),
+) -> dict:
     """Allow only users with the admin role."""
 
     if user["role"] != "admin":
+        log_security_event(
+            "authz.denied",
+            outcome="failure",
+            request=request,
+            actor=user,
+            status=403,
+            level=logging.WARNING,
+            reason="insufficient_role",
+            required_role="admin",
+        )
         raise HTTPException(
             status_code=403,
             detail="Admin privileges required",
@@ -315,6 +363,15 @@ def login(credentials: LoginRequest, request: Request):
     )
 
     if locked_until is not None and locked_until > now:
+        log_security_event(
+            "auth.login.rate_limited",
+            outcome="failure",
+            request=request,
+            status=429,
+            level=logging.WARNING,
+            reason="account_locked",
+            username=credentials.username,
+        )
         raise _rate_limited(locked_until)
 
     user = database.get_user_by_username(credentials.username)
@@ -332,6 +389,15 @@ def login(credentials: LoginRequest, request: Request):
             (now - timedelta(seconds=LOGIN_WINDOW_SECONDS)).isoformat(),
             MAX_FAILED_LOGINS,
             (now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)).isoformat(),
+        )
+        log_security_event(
+            "auth.login.failed",
+            outcome="failure",
+            request=request,
+            status=401,
+            level=logging.WARNING,
+            reason="invalid_credentials",
+            username=credentials.username,
         )
         raise _unauthorized("Invalid username or password")
 
@@ -352,6 +418,14 @@ def login(credentials: LoginRequest, request: Request):
     database.delete_expired_sessions(now.isoformat())
     token = issue_token(user["id"])
 
+    log_security_event(
+        "auth.login.succeeded",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=200,
+    )
+
     return TokenResponse(
         access_token=token,
         username=user["username"],
@@ -361,13 +435,22 @@ def login(credentials: LoginRequest, request: Request):
 
 @router.post("/auth/logout", status_code=204)
 def logout(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(
         bearer_scheme
     ),
 ):
     """Revoke the bearer token used for this request."""
 
-    get_current_user(credentials)
+    user = get_current_user(request, credentials)
     database.delete_session(hash_token(credentials.credentials))
+
+    log_security_event(
+        "auth.logout",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=204,
+    )
 
     return Response(status_code=204)
