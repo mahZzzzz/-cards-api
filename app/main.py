@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -74,26 +75,100 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(
-    title="Cards API",
-    description="A REST API for managing cards",
-    version="1.0.0",
-    lifespan=lifespan,
+DEVELOPMENT = "development"
+TEST = "test"
+PRODUCTION = "production"
+ALLOWED_ENVIRONMENTS = frozenset({DEVELOPMENT, TEST, PRODUCTION})
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+# The API serves JSON only, so nothing needs to be loadable or embeddable.
+# Swagger UI is disabled in production, so it does not need CSP exceptions.
+PRODUCTION_CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; frame-ancestors 'none'"
 )
 
 
+def get_environment(value: str | None = None) -> str:
+    """Return the validated runtime environment.
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:5500",
-        "http://127.0.0.1:5500",
-    ],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
-)
+    APP_ENV defaults to development for local use only. Deployments must
+    set APP_ENV=production explicitly; unknown values fail fast instead of
+    silently falling back to development.
+    """
+
+    raw = value if value is not None else os.getenv("APP_ENV", DEVELOPMENT)
+    environment = raw.strip()
+
+    if environment not in ALLOWED_ENVIRONMENTS:
+        raise RuntimeError(
+            f"Invalid APP_ENV {raw!r}. Expected one of: "
+            f"{', '.join(sorted(ALLOWED_ENVIRONMENTS))}."
+        )
+
+    return environment
+
+
+def _docs_settings(environment: str) -> dict:
+    if environment == PRODUCTION:
+        return {
+            "docs_url": None,
+            "redoc_url": None,
+            "openapi_url": None,
+        }
+
+    return {}
+
+
+def create_app(environment: str | None = None) -> FastAPI:
+    """Build an application instance for the given runtime environment."""
+
+    environment = get_environment(environment)
+
+    application = FastAPI(
+        title="Cards API",
+        description="A REST API for managing cards",
+        version="1.0.0",
+        lifespan=lifespan,
+        **_docs_settings(environment),
+    )
+
+    @application.middleware("http")
+    async def add_security_headers(request, call_next):
+        response = await call_next(request)
+
+        for header, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(header, value)
+
+        if environment == PRODUCTION:
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                PRODUCTION_CONTENT_SECURITY_POLICY,
+            )
+
+        return response
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:3000",
+            "http://localhost:5500",
+            "http://127.0.0.1:5500",
+        ],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
+
+    return application
+
+
+APP_ENV = get_environment()
+app = create_app(APP_ENV)
 
 app.include_router(auth_router)
 
