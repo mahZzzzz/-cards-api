@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from app.auth import (
@@ -25,11 +26,45 @@ from fastapi import File, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 import database
+from importer import (
+    MAX_OCR_PDF_PAGES,
+    MAX_PDF_PAGES,
+    PdfLimitError,
+    pdf_page_count,
+)
 from prd_service import generate_prd_breakdown
 from schemas import Breakdown
 
 from pydantic import BaseModel, Field
 from assistant_service import answer_board_request
+
+
+# AI quotas are per authenticated user and independent of login lockouts.
+ASSISTANT_RATE_LIMIT = 10
+ASSISTANT_RATE_WINDOW_SECONDS = 60
+PRD_RATE_LIMIT = 5
+PRD_OCR_RATE_LIMIT = 3
+PRD_RATE_WINDOW_SECONDS = 60 * 60
+
+
+def _enforce_ai_quota(
+    user: dict,
+    quotas: list[tuple[str, int, int]],
+):
+    """Reject the request with 429 before any expensive AI work."""
+
+    retry_after = database.consume_ai_quotas(
+        user["id"],
+        quotas,
+        datetime.now(timezone.utc),
+    )
+
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many AI requests. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 @asynccontextmanager
@@ -365,8 +400,48 @@ async def preview_prd(
         pdf_path = Path(temp_dir) / "uploaded.pdf"
         pdf_path.write_bytes(content)
 
+        page_limit = (
+            MAX_OCR_PDF_PAGES if use_ocr else MAX_PDF_PAGES
+        )
+
         try:
-            
+            page_count = await run_in_threadpool(
+                pdf_page_count,
+                str(pdf_path),
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=str(error),
+            ) from error
+
+        if page_count > page_limit:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"PDF has {page_count} pages. "
+                    f"Maximum is {page_limit}."
+                ),
+            )
+
+        quotas = [
+            ("prd_preview", PRD_RATE_LIMIT, PRD_RATE_WINDOW_SECONDS),
+        ]
+
+        if use_ocr:
+            quotas.append(
+                (
+                    "prd_preview_ocr",
+                    PRD_OCR_RATE_LIMIT,
+                    PRD_RATE_WINDOW_SECONDS,
+                )
+            )
+
+        # OCR counts against both the PRD and OCR quotas atomically.
+        _enforce_ai_quota(_user, quotas)
+
+        try:
+
             breakdown = await run_in_threadpool(
                 generate_prd_breakdown,
                 str(pdf_path),
@@ -376,6 +451,12 @@ async def preview_prd(
                     for card in cards.values()
                 ],
             )
+
+        except PdfLimitError as error:
+            raise HTTPException(
+                status_code=413,
+                detail=str(error),
+            ) from error
 
         except ValueError as error:
             raise HTTPException(
@@ -409,6 +490,17 @@ async def assistant_chat(
             status_code=422,
             detail="Message cannot be empty",
         )
+
+    _enforce_ai_quota(
+        _user,
+        [
+            (
+                "assistant_chat",
+                ASSISTANT_RATE_LIMIT,
+                ASSISTANT_RATE_WINDOW_SECONDS,
+            )
+        ],
+    )
 
     current_cards = [
         card.model_dump(mode="json")

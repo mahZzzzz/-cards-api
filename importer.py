@@ -5,7 +5,53 @@ import subprocess
 import tempfile
 
 
-def extract_pdf_sections(pdf_path: str) -> list[dict]:
+MAX_PDF_PAGES = 50
+MAX_OCR_PDF_PAGES = 20
+MAX_EXTRACTED_TEXT_CHARS = 50_000
+
+
+class PdfLimitError(ValueError):
+    """Raised when a PDF exceeds a processing limit."""
+
+
+def pdf_page_count(pdf_path: str) -> int:
+    """Return the page count without rendering or OCR work."""
+
+    path = Path(pdf_path)
+
+    if not path.is_file():
+        raise FileNotFoundError(f"PDF not found: {path}")
+
+    if path.suffix.lower() != ".pdf":
+        raise ValueError("Only PDF files are supported")
+
+    try:
+        with fitz.open(path) as document:
+            return document.page_count
+    except Exception as error:
+        raise ValueError("Invalid PDF file.") from error
+
+
+def _check_page_limit(document, max_pages: int | None):
+    if max_pages is not None and document.page_count > max_pages:
+        raise PdfLimitError(
+            f"PDF has {document.page_count} pages. "
+            f"Maximum is {max_pages}."
+        )
+
+
+def _check_text_limit(total_chars: int, max_chars: int | None):
+    if max_chars is not None and total_chars > max_chars:
+        raise PdfLimitError(
+            f"PDF text exceeds the {max_chars:,}-character limit."
+        )
+
+
+def extract_pdf_sections(
+    pdf_path: str,
+    max_pages: int | None = None,
+    max_chars: int | None = None,
+) -> list[dict]:
     """Extract text from a PDF, preserving page references."""
 
     path = Path(pdf_path)
@@ -22,11 +68,18 @@ def extract_pdf_sections(pdf_path: str) -> list[dict]:
         if document.is_encrypted:
             raise ValueError("Password-protected PDF is not supported")
 
+        _check_page_limit(document, max_pages)
+
+        total_chars = 0
+
         for page_number, page in enumerate(document, start=1):
             text = page.get_text("text", sort=False).strip()
 
             if not text:
                 continue
+
+            total_chars += len(text)
+            _check_text_limit(total_chars, max_chars)
 
             sections.append({
                 "heading": f"Page {page_number}",
@@ -43,7 +96,11 @@ def extract_pdf_sections(pdf_path: str) -> list[dict]:
     return sections
 
 
-def extract_pdf_sections_ocr(pdf_path: str) -> list[dict]:
+def extract_pdf_sections_ocr(
+    pdf_path: str,
+    max_pages: int | None = None,
+    max_chars: int | None = None,
+) -> list[dict]:
     """Extract Persian PDF text using Tesseract OCR."""
 
     tesseract_exe = (
@@ -63,6 +120,10 @@ def extract_pdf_sections_ocr(pdf_path: str) -> list[dict]:
     with fitz.open(path) as document:
         if document.is_encrypted:
             raise ValueError("Password-protected PDF is not supported")
+
+        _check_page_limit(document, max_pages)
+
+        total_chars = 0
 
         for page_number, page in enumerate(document, start=1):
             pix = page.get_pixmap(dpi=300, alpha=False)
@@ -92,6 +153,9 @@ def extract_pdf_sections_ocr(pdf_path: str) -> list[dict]:
             text = result.stdout.strip()
 
             if text:
+                total_chars += len(text)
+                _check_text_limit(total_chars, max_chars)
+
                 sections.append({
                     "heading": f"Page {page_number}",
                     "page": page_number,

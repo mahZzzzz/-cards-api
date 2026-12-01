@@ -1,3 +1,4 @@
+import fitz
 import pytest
 from fastapi.testclient import TestClient
 
@@ -9,14 +10,26 @@ from schemas import Breakdown, CardDraft
 client = TestClient(main_module.app)
 
 
+def make_pdf_bytes(page_count=1, text="Users must be able to log in."):
+    document = fitz.open()
+
+    for _ in range(page_count):
+        page = document.new_page()
+        page.insert_text((72, 72), text)
+
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+PDF_BYTES = make_pdf_bytes()
+
+
 @pytest.fixture(autouse=True)
 def authenticate_admin(admin_token):
     client.headers["Authorization"] = f"Bearer {admin_token}"
     yield
     client.headers.pop("Authorization", None)
-
-
-PDF_BYTES = b"%PDF-1.4\n% minimal test document\n"
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +98,7 @@ def test_successful_pdf_preview_with_mocked_ai(monkeypatch):
     monkeypatch.setattr(
         prd_service,
         "extract_pdf_sections",
-        lambda path: pdf_sections(),
+        lambda path, **kwargs: pdf_sections(),
     )
     monkeypatch.setattr(
         prd_service,
@@ -157,7 +170,7 @@ def test_unreadable_pdf_returns_422(monkeypatch):
     monkeypatch.setattr(
         prd_service,
         "extract_pdf_sections",
-        lambda path: [],
+        lambda path, **kwargs: [],
     )
 
     response = post_pdf()
@@ -186,7 +199,7 @@ def test_invalid_generated_drafts_return_422(monkeypatch):
     monkeypatch.setattr(
         prd_service,
         "extract_pdf_sections",
-        lambda path: pdf_sections(),
+        lambda path, **kwargs: pdf_sections(),
     )
 
     def invalid_structured_completion(**kwargs):
@@ -228,7 +241,7 @@ def test_preview_does_not_create_board_cards(monkeypatch):
     monkeypatch.setattr(
         prd_service,
         "extract_pdf_sections",
-        lambda path: pdf_sections(),
+        lambda path, **kwargs: pdf_sections(),
     )
     monkeypatch.setattr(
         prd_service,

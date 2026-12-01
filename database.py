@@ -1,5 +1,6 @@
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
@@ -9,6 +10,9 @@ COMMENT_COUNTER = "next_comment_id"
 
 # Keep rate-limit storage bounded even under username/IP spraying.
 LOGIN_ATTEMPT_MAX_ROWS = 10_000
+
+# Separate from login_attempts: AI quotas must never lock out logins.
+AI_USAGE_MAX_ROWS = 10_000
 
 
 def get_connection():
@@ -133,6 +137,17 @@ def initialize_database():
                     failed_count INTEGER NOT NULL,
                     window_started_at TEXT NOT NULL,
                     locked_until TEXT
+                )
+            """)
+
+            # AI quotas are scoped to the authenticated user and route.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS ai_usage (
+                    user_id INTEGER NOT NULL,
+                    route TEXT NOT NULL,
+                    window_started_at INTEGER NOT NULL,
+                    request_count INTEGER NOT NULL,
+                    PRIMARY KEY (user_id, route)
                 )
             """)
 
@@ -575,6 +590,111 @@ def clear_login_failures(attempt_key: str):
                 "DELETE FROM login_attempts WHERE attempt_key = ?",
                 (attempt_key,),
             )
+    finally:
+        connection.close()
+
+
+def consume_ai_quotas(
+    user_id: int,
+    quotas: list[tuple[str, int, int]],
+    now: datetime,
+) -> int | None:
+    """Atomically consume every supplied quota or none of them.
+
+    ``quotas`` contains ``(route, limit, window_seconds)`` tuples. All
+    routes are checked and incremented in one transaction so an OCR
+    request cannot charge only one of its two quotas. Returns the number
+    of seconds to wait when any quota is exhausted, otherwise ``None``.
+    """
+
+    now_epoch = int(now.timestamp())
+    longest_window = max(window for _, _, window in quotas)
+
+    connection = get_connection()
+
+    try:
+        # Serialize the read/check/write sequence across processes.
+        connection.execute("BEGIN IMMEDIATE")
+
+        # Expire stale windows and cap the table under abuse.
+        connection.execute(
+            "DELETE FROM ai_usage WHERE window_started_at <= ?",
+            (now_epoch - longest_window,),
+        )
+
+        total = connection.execute(
+            "SELECT COUNT(*) FROM ai_usage"
+        ).fetchone()[0]
+
+        if total > AI_USAGE_MAX_ROWS:
+            connection.execute(
+                """
+                DELETE FROM ai_usage
+                WHERE rowid IN (
+                    SELECT rowid
+                    FROM ai_usage
+                    ORDER BY window_started_at, user_id, route
+                    LIMIT ?
+                )
+                """,
+                (total - AI_USAGE_MAX_ROWS,),
+            )
+
+        decisions = []
+        retry_after = 0
+
+        for route, limit, window_seconds in quotas:
+            row = connection.execute(
+                """
+                SELECT window_started_at, request_count
+                FROM ai_usage
+                WHERE user_id = ? AND route = ?
+                """,
+                (user_id, route),
+            ).fetchone()
+
+            if (
+                row is not None
+                and now_epoch - row["window_started_at"] < window_seconds
+            ):
+                started_at = row["window_started_at"]
+                current_count = row["request_count"]
+            else:
+                started_at = now_epoch
+                current_count = 0
+
+            if current_count >= limit:
+                retry_after = max(
+                    retry_after,
+                    started_at + window_seconds - now_epoch,
+                )
+
+            decisions.append((route, started_at, current_count))
+
+        if retry_after > 0:
+            # A rejected request must not consume any quota.
+            connection.rollback()
+            return max(1, retry_after)
+
+        for route, started_at, current_count in decisions:
+            connection.execute(
+                """
+                INSERT INTO ai_usage (
+                    user_id, route, window_started_at, request_count
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, route) DO UPDATE SET
+                    window_started_at = excluded.window_started_at,
+                    request_count = excluded.request_count
+                """,
+                (user_id, route, started_at, current_count + 1),
+            )
+
+        connection.commit()
+        return None
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
