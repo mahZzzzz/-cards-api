@@ -1,8 +1,10 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.main import app, cards
+from app.models import CommentRead
 
 
 @pytest.fixture(autouse=True)
@@ -325,3 +327,91 @@ def test_reject_invalid_assignee_on_create(assignee):
 
     assert response.status_code == 422
     assert client.get("/cards").json() == before
+
+
+def _create_card(title="Size limit card"):
+    response = client.post(
+        "/cards",
+        json={"title": title, "description": "Input size validation"},
+    )
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+def test_comment_text_at_limit_is_accepted_and_preserved():
+    card_id = _create_card()
+    text = "م" * 5000
+
+    response = client.post(f"/cards/{card_id}/comments", json={"text": text})
+
+    assert response.status_code == 201
+    assert response.json()["text"] == text
+    stored = client.get(f"/cards/{card_id}/comments").json()
+    assert stored[0]["text"] == text
+
+
+def test_comment_text_over_limit_is_rejected():
+    card_id = _create_card()
+    text = "م" * 5001
+
+    response = client.post(f"/cards/{card_id}/comments", json={"text": text})
+
+    assert response.status_code == 422
+    assert client.get(f"/cards/{card_id}/comments").json() == []
+
+
+def test_stored_comment_author_at_limit_is_valid():
+    comment = CommentRead(
+        id=1,
+        card_id=1,
+        author="م" * 100,
+        text="valid",
+    )
+
+    assert comment.author == "م" * 100
+
+
+def test_stored_comment_author_over_limit_is_rejected():
+    with pytest.raises(ValidationError):
+        CommentRead(id=1, card_id=1, author="م" * 101, text="invalid")
+
+
+def test_assignee_at_limit_is_accepted_on_create_and_update():
+    assignee = "م" * 100
+
+    response = client.post(
+        "/cards",
+        json={
+            "title": "Assignee at limit",
+            "description": "Boundary check",
+            "assignee": assignee,
+        },
+    )
+
+    assert response.status_code == 201
+    card_id = response.json()["id"]
+    assert response.json()["assignee"] == assignee
+
+    response = client.patch(f"/cards/{card_id}", json={"assignee": assignee})
+
+    assert response.status_code == 200
+    assert response.json()["assignee"] == assignee
+
+
+def test_assignee_over_limit_is_rejected_on_create_and_update():
+    assignee = "م" * 101
+    card_id = _create_card("Assignee over limit")
+
+    response = client.post(
+        "/cards",
+        json={
+            "title": "Assignee over limit on create",
+            "description": "Boundary check",
+            "assignee": assignee,
+        },
+    )
+    assert response.status_code == 422
+
+    response = client.patch(f"/cards/{card_id}", json={"assignee": assignee})
+
+    assert response.status_code == 422

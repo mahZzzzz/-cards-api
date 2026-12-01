@@ -33,7 +33,7 @@ def _validate_assignee(value):
 class CardCreate(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=1000)
-    assignee: str | None = None
+    assignee: str | None = Field(default=None, max_length=100)
 
     @field_validator("assignee")
     @classmethod
@@ -45,7 +45,7 @@ class CardUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=1000)
     status: CardStatus | None = None
-    assignee: str | None = None
+    assignee: str | None = Field(default=None, max_length=100)
 
     @field_validator("assignee")
     @classmethod
@@ -76,8 +76,8 @@ class TokenResponse(BaseModel):
 
 
 class Comment(BaseModel):
-    author: str = Field(min_length=1)
-    text: str = Field(min_length=1)
+    author: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=5000)
 
 
 class CommentCreate(BaseModel):
@@ -87,7 +87,7 @@ class CommentCreate(BaseModel):
     the request body. Any ``author`` sent by old clients is ignored.
     """
 
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=5000)
 
 
 class CommentRead(Comment):

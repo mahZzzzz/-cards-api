@@ -795,3 +795,37 @@ def test_tool_limit_exhaustion_returns_no_proposal(monkeypatch):
 
     # No proposal may be confirmed, so the board must be untouched.
     assert client.get("/cards").json() == before
+
+
+def test_assistant_message_at_limit_is_accepted_and_preserved(monkeypatch):
+    message = "?" * 4000
+
+    def fake_chat_completion(messages, **kwargs):
+        assert messages[-1] == {"role": "user", "content": message}
+        return fake_response(content="ok")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fake_chat_completion,
+    )
+
+    response = client.post("/assistant/chat", json={"message": message})
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "ok"
+
+
+def test_assistant_message_over_limit_is_rejected_before_llm(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("LLM must not be called for an oversized message")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fail,
+    )
+
+    response = client.post("/assistant/chat", json={"message": "?" * 4001})
+
+    assert response.status_code == 422

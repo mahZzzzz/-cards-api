@@ -28,7 +28,7 @@ import database
 from prd_service import generate_prd_breakdown
 from schemas import Breakdown
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from assistant_service import answer_board_request
 
 
@@ -387,7 +387,7 @@ async def preview_prd(
 
 
 class AssistantMessage(BaseModel):
-    message: str
+    message: str = Field(max_length=4000)
 
 
 class AssistantReply(BaseModel):
