@@ -24,6 +24,7 @@ def clear_auth_rows():
     try:
         with connection:
             connection.execute("DELETE FROM sessions")
+            connection.execute("DELETE FROM login_attempts")
             connection.execute("DELETE FROM users")
     finally:
         connection.close()
@@ -107,6 +108,82 @@ def test_login_rejects_missing_fields(seeded_users):
 
     assert client.post("/auth/login", json={"username": "only"}).status_code == 422
     assert client.post("/auth/login", json={"password": "only"}).status_code == 422
+
+
+def test_login_rate_limit_returns_429_with_retry_after(seeded_users):
+    client = make_client()
+    payload = {
+        "username": seeded_users["admin"]["username"],
+        "password": "wrong-password",
+    }
+
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert client.post("/auth/login", json=payload).status_code == 401
+
+    response = client.post("/auth/login", json=payload)
+
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) > 0
+
+
+def test_successful_login_resets_rate_limit(seeded_users):
+    client = make_client()
+    credentials = seeded_users["admin"]
+    wrong = {"username": credentials["username"], "password": "wrong-password"}
+    correct = {
+        "username": credentials["username"],
+        "password": seeded_users["password"],
+    }
+
+    for _ in range(auth.MAX_FAILED_LOGINS - 1):
+        assert client.post("/auth/login", json=wrong).status_code == 401
+
+    assert client.post("/auth/login", json=correct).status_code == 200
+
+    for _ in range(auth.MAX_FAILED_LOGINS - 1):
+        assert client.post("/auth/login", json=wrong).status_code == 401
+
+
+def test_unknown_username_still_verifies_password(monkeypatch, seeded_users):
+    calls = []
+    verify_password = auth.verify_password
+
+    def spy(password, stored_hash):
+        calls.append(stored_hash)
+        return verify_password(password, stored_hash)
+
+    monkeypatch.setattr(auth, "verify_password", spy)
+
+    response = make_client().post(
+        "/auth/login",
+        json={"username": "does-not-exist", "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401
+    assert calls == [auth.DUMMY_PASSWORD_HASH]
+
+
+def test_logout_revokes_only_the_current_session(seeded_users):
+    credentials = seeded_users["member"]
+    payload = {
+        "username": credentials["username"],
+        "password": seeded_users["password"],
+    }
+    first = make_client()
+    second = make_client()
+    first_token = first.post("/auth/login", json=payload).json()["access_token"]
+    second_token = second.post("/auth/login", json=payload).json()["access_token"]
+    first.headers["Authorization"] = f"Bearer {first_token}"
+    second.headers["Authorization"] = f"Bearer {second_token}"
+
+    assert first.post("/auth/logout").status_code == 204
+
+    assert first.get("/cards").status_code == 401
+    assert second.get("/cards").status_code == 200
+
+
+def test_logout_requires_authentication(seeded_users):
+    assert make_client().post("/auth/logout").status_code == 401
 
 
 @pytest.mark.parametrize(

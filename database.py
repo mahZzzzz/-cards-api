@@ -7,6 +7,9 @@ DB_PATH = Path(__file__).resolve().parent / "cards.db"
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
 
+# Keep rate-limit storage bounded even under username/IP spraying.
+LOGIN_ATTEMPT_MAX_ROWS = 10_000
+
 
 def get_connection():
     connection = sqlite3.connect(DB_PATH)
@@ -121,6 +124,15 @@ def initialize_database():
                     user_id INTEGER NOT NULL,
                     expires_at TEXT NOT NULL,
                     FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    attempt_key TEXT PRIMARY KEY,
+                    failed_count INTEGER NOT NULL,
+                    window_started_at TEXT NOT NULL,
+                    locked_until TEXT
                 )
             """)
 
@@ -434,6 +446,134 @@ def delete_expired_sessions(now_iso: str):
             connection.execute(
                 "DELETE FROM sessions WHERE expires_at <= ?",
                 (now_iso,),
+            )
+    finally:
+        connection.close()
+
+
+def get_login_attempt(attempt_key: str):
+    """Return the rate-limit record for a key, or None."""
+
+    connection = get_connection()
+
+    try:
+        row = connection.execute(
+            """
+            SELECT
+                attempt_key,
+                failed_count,
+                window_started_at,
+                locked_until
+            FROM login_attempts
+            WHERE attempt_key = ?
+            """,
+            (attempt_key,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return dict(row) if row is not None else None
+
+
+def record_login_failure(
+    attempt_key: str,
+    now_iso: str,
+    window_start_iso: str,
+    max_attempts: int,
+    locked_until_iso: str,
+    max_rows: int | None = None,
+):
+    """Atomically count a failed login and lock the key when needed.
+
+    ``window_start_iso`` is the oldest timestamp still inside the counting
+    window, so an older record is reset instead of being counted forever.
+    """
+
+    if max_rows is None:
+        max_rows = LOGIN_ATTEMPT_MAX_ROWS
+
+    connection = get_connection()
+
+    try:
+        with connection:
+            # One UPSERT keeps concurrent failures from losing increments.
+            connection.execute(
+                """
+                INSERT INTO login_attempts (
+                    attempt_key, failed_count, window_started_at, locked_until
+                )
+                VALUES (?, 1, ?, NULL)
+                ON CONFLICT(attempt_key) DO UPDATE SET
+                    failed_count = CASE
+                        WHEN login_attempts.window_started_at <= ?
+                        THEN 1
+                        ELSE login_attempts.failed_count + 1
+                    END,
+                    window_started_at = CASE
+                        WHEN login_attempts.window_started_at <= ?
+                        THEN excluded.window_started_at
+                        ELSE login_attempts.window_started_at
+                    END,
+                    locked_until = CASE
+                        WHEN login_attempts.window_started_at <= ?
+                        THEN NULL
+                        WHEN login_attempts.failed_count + 1 >= ?
+                        THEN ?
+                        ELSE login_attempts.locked_until
+                    END
+                """,
+                (
+                    attempt_key,
+                    now_iso,
+                    window_start_iso,
+                    window_start_iso,
+                    window_start_iso,
+                    max_attempts,
+                    locked_until_iso,
+                ),
+            )
+
+            # Drop expired records and cap the table under spray attacks.
+            connection.execute(
+                """
+                DELETE FROM login_attempts
+                WHERE window_started_at <= ?
+                  AND (locked_until IS NULL OR locked_until <= ?)
+                """,
+                (window_start_iso, now_iso),
+            )
+
+            total = connection.execute(
+                "SELECT COUNT(*) FROM login_attempts"
+            ).fetchone()[0]
+
+            if total > max_rows:
+                connection.execute(
+                    """
+                    DELETE FROM login_attempts
+                    WHERE attempt_key IN (
+                        SELECT attempt_key
+                        FROM login_attempts
+                        ORDER BY window_started_at, attempt_key
+                        LIMIT ?
+                    )
+                    """,
+                    (total - max_rows,),
+                )
+    finally:
+        connection.close()
+
+
+def clear_login_failures(attempt_key: str):
+    """Remove the rate-limit record after a successful login."""
+
+    connection = get_connection()
+
+    try:
+        with connection:
+            connection.execute(
+                "DELETE FROM login_attempts WHERE attempt_key = ?",
+                (attempt_key,),
             )
     finally:
         connection.close()

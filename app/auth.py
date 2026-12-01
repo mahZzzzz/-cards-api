@@ -5,7 +5,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 import database
@@ -24,6 +24,12 @@ SALT_BYTES = 16
 # Opaque bearer tokens.
 TOKEN_BYTES = 32
 TOKEN_TTL_SECONDS = 8 * 60 * 60
+
+# Login rate limiting, scoped to both client address and username so one
+# account cannot be locked out from everywhere by an attacker.
+MAX_FAILED_LOGINS = 5
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_LOCKOUT_SECONDS = 15 * 60
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -106,6 +112,10 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(derived, expected)
 
 
+# Used for unknown usernames so they cost the same as a real verification.
+DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
 def hash_token(token: str) -> str:
     """Return the SHA-256 hex digest stored for a bearer token."""
 
@@ -130,6 +140,46 @@ def _unauthorized(detail: str) -> HTTPException:
         detail=detail,
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def _rate_limited(locked_until: datetime) -> HTTPException:
+    retry_after = max(
+        1,
+        int((locked_until - _utcnow()).total_seconds()) + 1,
+    )
+    return HTTPException(
+        status_code=429,
+        detail="Too many failed login attempts. Try again later.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def _login_attempt_key(request: Request, username: str) -> str:
+    """Key failures by client address and normalized username.
+
+    X-Forwarded-For is deliberately ignored because it is client-controlled
+    unless a trusted proxy has been configured.
+    """
+
+    client_host = request.client.host if request.client else "unknown"
+    normalized = " ".join(username.split()).casefold()
+    material = f"{client_host}\0{normalized}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
+
+
+def _parse_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+
+    return parsed
 
 
 def get_current_user(
@@ -207,18 +257,39 @@ def ensure_bootstrap_admin():
 
 
 @router.post("/auth/login", response_model=TokenResponse)
-def login(credentials: LoginRequest):
+def login(credentials: LoginRequest, request: Request):
     """Exchange a username and password for a bearer token."""
 
-    user = database.get_user_by_username(credentials.username)
+    now = _utcnow()
+    attempt_key = _login_attempt_key(request, credentials.username)
+    attempt = database.get_login_attempt(attempt_key)
+    locked_until = _parse_timestamp(
+        attempt["locked_until"] if attempt is not None else None
+    )
 
-    if user is None or not verify_password(
-        credentials.password,
-        user["password_hash"],
-    ):
+    if locked_until is not None and locked_until > now:
+        raise _rate_limited(locked_until)
+
+    user = database.get_user_by_username(credentials.username)
+    stored_hash = (
+        user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
+    )
+
+    # Verification always runs, even for an unknown username.
+    password_ok = verify_password(credentials.password, stored_hash)
+
+    if user is None or not password_ok:
+        database.record_login_failure(
+            attempt_key,
+            now.isoformat(),
+            (now - timedelta(seconds=LOGIN_WINDOW_SECONDS)).isoformat(),
+            MAX_FAILED_LOGINS,
+            (now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)).isoformat(),
+        )
         raise _unauthorized("Invalid username or password")
 
-    database.delete_expired_sessions(_utcnow().isoformat())
+    database.clear_login_failures(attempt_key)
+    database.delete_expired_sessions(now.isoformat())
     token = issue_token(user["id"])
 
     return TokenResponse(
@@ -226,3 +297,17 @@ def login(credentials: LoginRequest):
         username=user["username"],
         role=user["role"],
     )
+
+
+@router.post("/auth/logout", status_code=204)
+def logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(
+        bearer_scheme
+    ),
+):
+    """Revoke the bearer token used for this request."""
+
+    get_current_user(credentials)
+    database.delete_session(hash_token(credentials.credentials))
+
+    return Response(status_code=204)

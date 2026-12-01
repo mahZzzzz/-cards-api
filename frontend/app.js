@@ -1200,9 +1200,24 @@ loginForm.addEventListener("submit", async (event) => {
 });
 
 
-logoutButton.addEventListener("click", () => {
-    clearSession();
-    showLogin();
+logoutButton.addEventListener("click", async () => {
+    const session = readSession();
+
+    try {
+        if (session && session.token) {
+            await fetch(`${API_URL}/auth/logout`, {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${session.token}`
+                }
+            });
+        }
+    } catch (error) {
+        // Local sign-out must succeed even when the server is unreachable.
+    } finally {
+        clearSession();
+        showLogin();
+    }
 });
 
 

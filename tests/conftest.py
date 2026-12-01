@@ -25,6 +25,7 @@ def isolated_database(tmp_path, monkeypatch):
         with connection:
             # Sessions first: they reference users.
             connection.execute("DELETE FROM sessions")
+            connection.execute("DELETE FROM login_attempts")
             connection.execute("DELETE FROM users")
             connection.execute("DELETE FROM comments")
             connection.execute("DELETE FROM cards")
