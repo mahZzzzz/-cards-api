@@ -9,6 +9,7 @@ from app.models import (
     CardCreate,
     CardStatus,
     CommentCreate,
+    _has_meaningful_text,
 )
 from llm import chat_completion
 
@@ -244,7 +245,7 @@ def _build_create_card_proposal(arguments: dict) -> dict:
         arguments["description"] = ""
 
     assignee = arguments.get("assignee")
-    if isinstance(assignee, str) and not assignee.strip():
+    if isinstance(assignee, str) and not _has_meaningful_text(assignee):
         arguments.pop("assignee", None)
 
     card = CardCreate.model_validate(arguments)

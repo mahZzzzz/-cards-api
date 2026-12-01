@@ -1,3 +1,4 @@
+import unicodedata
 from enum import Enum
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
@@ -20,12 +21,29 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+def _has_meaningful_text(value: str) -> bool:
+    """Return True when the string has at least one visible character.
+
+    Letters, numbers, punctuation and symbols count as visible. Whitespace,
+    control characters, zero-width formatters (ZWSP/ZWNJ/ZWJ) and combining
+    marks on their own do not.
+    """
+
+    return any(unicodedata.category(char)[0] in "LNPS" for char in value)
+
+
+def _validate_text(value: str) -> str:
+    if not _has_meaningful_text(value):
+        raise ValueError("Text cannot be empty or contain only invisible characters")
+    return value
+
+
 def _validate_assignee(value):
     if value is None:
         return value
     if not isinstance(value, str):
         raise ValueError("Assignee must be a string or null")
-    if value.strip() == "":
+    if not _has_meaningful_text(value):
         raise ValueError("Assignee cannot be empty or whitespace-only")
     return value
 
@@ -34,6 +52,11 @@ class CardCreate(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=1000)
     assignee: str | None = Field(default=None, max_length=100)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value):
+        return _validate_text(value)
 
     @field_validator("assignee")
     @classmethod
@@ -46,6 +69,13 @@ class CardUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     status: CardStatus | None = None
     assignee: str | None = Field(default=None, max_length=100)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value):
+        if value is None:
+            return value
+        return _validate_text(value)
 
     @field_validator("assignee")
     @classmethod
@@ -88,6 +118,11 @@ class CommentCreate(BaseModel):
     """
 
     text: str = Field(min_length=1, max_length=5000)
+
+    @field_validator("text")
+    @classmethod
+    def validate_text(cls, value):
+        return _validate_text(value)
 
 
 class CommentRead(Comment):
