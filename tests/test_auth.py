@@ -1,3 +1,5 @@
+import base64
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -424,3 +426,148 @@ def test_bootstrap_creates_admin_from_environment(monkeypatch):
     # Running again must not create a second bootstrap user.
     auth.ensure_bootstrap_admin()
     assert database.count_users() == 1
+
+
+def _encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def make_legacy_hash(password: str, n: int = 2 ** 14) -> str:
+    """Build a hash in the pre-M-8 format (N=2**14)."""
+
+    salt = b"0123456789abcdef"
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=n,
+        r=8,
+        p=1,
+        dklen=32,
+        maxmem=64 * 1024 * 1024,
+    )
+    return f"scrypt${n}$8$1${_encode(salt)}${_encode(derived)}"
+
+
+def _stored_hash(username: str) -> str:
+    connection = database.get_connection()
+    try:
+        return connection.execute(
+            "SELECT password_hash FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()["password_hash"]
+    finally:
+        connection.close()
+
+
+def test_legacy_hash_still_verifies():
+    legacy = make_legacy_hash("legacy-password")
+
+    assert legacy.startswith("scrypt$16384$")
+    assert auth.verify_password("legacy-password", legacy)
+    assert not auth.verify_password("wrong-password", legacy)
+
+
+def test_new_hashes_use_hardened_parameters():
+    stored = auth.hash_password("new-password")
+    algorithm, n_text, r_text, p_text, _, _ = stored.split("$")
+
+    assert algorithm == "scrypt"
+    assert int(n_text) == 2 ** 17
+    assert auth.SCRYPT_N == 2 ** 17
+    assert (int(r_text), int(p_text)) == (8, 1)
+    assert auth.verify_password("new-password", stored)
+    assert not auth.verify_password("wrong-password", stored)
+
+
+def test_dummy_hash_matches_hardened_parameters():
+    assert auth.DUMMY_PASSWORD_HASH.startswith("scrypt$131072$")
+    assert not auth.verify_password("", auth.DUMMY_PASSWORD_HASH)
+    assert not auth.verify_password(
+        "anything", auth.DUMMY_PASSWORD_HASH
+    )
+
+
+@pytest.mark.parametrize(
+    "stored_hash",
+    [
+        "",
+        "not-a-hash",
+        "bcrypt$16384$8$1$c2FsdA==$aGFzaA==",
+        "scrypt$16384$8$1$c2FsdA==",
+        "scrypt$abc$8$1$c2FsdA==$aGFzaA==",
+        "scrypt$3$8$1$c2FsdA==$aGFzaA==",
+        "scrypt$16384$0$1$c2FsdA==$aGFzaA==",
+        "scrypt$16384$8$0$c2FsdA==$aGFzaA==",
+        "scrypt$2097152$8$1$c2FsdA==$aGFzaA==",
+        "scrypt$131072$8$1$!!!$aGFzaA==",
+    ],
+)
+def test_malformed_hashes_are_rejected(stored_hash):
+    assert auth.verify_password("password", stored_hash) is False
+
+
+def test_successful_login_upgrades_legacy_hash(seeded_users):
+    username = seeded_users["member"]["username"]
+    legacy = make_legacy_hash(seeded_users["password"])
+    connection = database.get_connection()
+    try:
+        with connection:
+            connection.execute(
+                "UPDATE users SET password_hash = ? WHERE username = ?",
+                (legacy, username),
+            )
+    finally:
+        connection.close()
+
+    response = make_client().post(
+        "/auth/login",
+        json={
+            "username": username,
+            "password": seeded_users["password"],
+        },
+    )
+
+    assert response.status_code == 200
+    upgraded = _stored_hash(username)
+    assert upgraded != legacy
+    assert upgraded.startswith("scrypt$131072$")
+    assert auth.verify_password(seeded_users["password"], upgraded)
+
+
+def test_failed_login_does_not_rehash(seeded_users):
+    username = seeded_users["admin"]["username"]
+    legacy = make_legacy_hash(seeded_users["password"])
+    connection = database.get_connection()
+    try:
+        with connection:
+            connection.execute(
+                "UPDATE users SET password_hash = ? WHERE username = ?",
+                (legacy, username),
+            )
+    finally:
+        connection.close()
+
+    response = make_client().post(
+        "/auth/login",
+        json={"username": username, "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401
+    assert _stored_hash(username) == legacy
+
+
+def test_login_does_not_downgrade_stronger_hash(seeded_users):
+    username = seeded_users["admin"]["username"]
+    before = _stored_hash(username)
+    assert before.startswith("scrypt$131072$")
+
+    response = make_client().post(
+        "/auth/login",
+        json={
+            "username": username,
+            "password": seeded_users["password"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert _stored_hash(username) == before

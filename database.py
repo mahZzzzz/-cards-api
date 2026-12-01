@@ -388,6 +388,23 @@ def count_users() -> int:
         connection.close()
 
 
+def update_user_password_hash(user_id: int, password_hash: str) -> bool:
+    """Replace a user's stored password hash. Returns True when updated."""
+
+    connection = get_connection()
+
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
+    finally:
+        connection.close()
+
+    return cursor.rowcount > 0
+
+
 def create_session(
     token_hash: str,
     user_id: int,

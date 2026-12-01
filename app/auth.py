@@ -15,11 +15,15 @@ from app.models import LoginRequest, TokenResponse
 router = APIRouter()
 
 # Password hashing parameters (stdlib scrypt).
-SCRYPT_N = 2 ** 14
+# Memory required is roughly 128 * N * r bytes (128 MiB at the defaults below).
+SCRYPT_N = 2 ** 17
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SALT_BYTES = 16
+# hashlib.scrypt defaults to a 32 MiB maxmem (OpenSSL), which is too small for
+# N=2**17. Raise it explicitly so hashing and verification can succeed.
+SCRYPT_MAXMEM = 256 * 1024 * 1024
 
 # Opaque bearer tokens.
 TOKEN_BYTES = 32
@@ -57,6 +61,7 @@ def hash_password(password: str) -> str:
         r=SCRYPT_R,
         p=SCRYPT_P,
         dklen=SCRYPT_DKLEN,
+        maxmem=SCRYPT_MAXMEM,
     )
 
     return "$".join(
@@ -71,18 +76,18 @@ def hash_password(password: str) -> str:
     )
 
 
-def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify a password against a stored scrypt hash."""
+def _parse_stored_hash(stored_hash: str):
+    """Return (n, r, p, salt, expected) for a valid scrypt hash, else None."""
 
     try:
         algorithm, n_text, r_text, p_text, salt_text, hash_text = (
             stored_hash.split("$")
         )
     except (AttributeError, ValueError):
-        return False
+        return None
 
     if algorithm != "scrypt":
-        return False
+        return None
 
     try:
         n = int(n_text)
@@ -91,10 +96,31 @@ def verify_password(password: str, stored_hash: str) -> bool:
         salt = _decode(salt_text)
         expected = _decode(hash_text)
     except (ValueError, TypeError):
-        return False
+        return None
 
     # Reject malformed or excessive parameters from a corrupted row.
     if n < 2 or n > 2 ** 20 or n & (n - 1) or r < 1 or p < 1:
+        return None
+
+    return n, r, p, salt, expected
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a password against a stored scrypt hash.
+
+    The parameters stored alongside the hash are used, so hashes created with
+    older (weaker) settings remain verifiable.
+    """
+
+    parsed = _parse_stored_hash(stored_hash)
+
+    if parsed is None:
+        return False
+
+    n, r, p, salt, expected = parsed
+
+    # Do not attempt derivations that exceed the explicit memory limit.
+    if 128 * n * r > SCRYPT_MAXMEM:
         return False
 
     try:
@@ -105,11 +131,32 @@ def verify_password(password: str, stored_hash: str) -> bool:
             r=r,
             p=p,
             dklen=len(expected),
+            maxmem=SCRYPT_MAXMEM,
         )
     except (ValueError, MemoryError):
         return False
 
     return hmac.compare_digest(derived, expected)
+
+
+def _password_hash_needs_rehash(stored_hash: str) -> bool:
+    """Return True when a verified hash is weaker than the current settings."""
+
+    parsed = _parse_stored_hash(stored_hash)
+
+    if parsed is None:
+        return False
+
+    n, r, p, _, expected = parsed
+
+    if len(expected) < SCRYPT_DKLEN:
+        return True
+
+    if p < SCRYPT_P:
+        return True
+
+    # Compare memory cost so a stronger stored hash is never downgraded.
+    return n * r < SCRYPT_N * SCRYPT_R
 
 
 # Used for unknown usernames so they cost the same as a real verification.
@@ -287,6 +334,19 @@ def login(credentials: LoginRequest, request: Request):
             (now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)).isoformat(),
         )
         raise _unauthorized("Invalid username or password")
+
+    # Transparently upgrade hashes created with older, weaker parameters.
+    # Only reached after a successful verification, so failed logins never
+    # rewrite the stored hash.
+    if _password_hash_needs_rehash(stored_hash):
+        try:
+            database.update_user_password_hash(
+                user["id"],
+                hash_password(credentials.password),
+            )
+        except Exception:
+            # A rehash failure must not block an otherwise valid login.
+            pass
 
     database.clear_login_failures(attempt_key)
     database.delete_expired_sessions(now.isoformat())
