@@ -16,6 +16,8 @@ The board lets users create cards, move them through stages, assign an owner, an
 | `status` | enum | `spec`, `ready`, `in_progress`, `review`, or `done`; new cards start as `spec`. |
 | `assignee` | string or null | Optional; `null` means unassigned; empty or whitespace-only values are rejected. |
 
+`assignee` is free text and does not reference a user account; cards have no separate owner or creator field. Implemented limits, including the 100-character `assignee` limit, are listed under Current Implemented Behavior.
+
 ## Statuses and Transitions
 
 Allowed transitions:
@@ -37,6 +39,8 @@ Forbidden transitions:
 
 An illegal transition returns HTTP `409` with `{"detail": "Illegal card status transition"}`. Submitting the card's current status is accepted and leaves the status unchanged.
 
+Backward moves, including `review` → `in_progress`, remain forbidden as implemented. A possible rework path is listed as an open decision and is not approved.
+
 ## API Endpoints
 
 | Method | Endpoint | Behavior |
@@ -47,11 +51,28 @@ An illegal transition returns HTTP `409` with `{"detail": "Illegal card status t
 | POST | `/cards` | Creates a card; returns `201`; status is always `spec`. |
 | GET | `/cards/{card_id}` | Returns one card; `404` if missing. |
 | PATCH | `/cards/{card_id}` | Updates any supplied card fields; omitted fields stay unchanged; `404` if missing. |
-| DELETE | `/cards/{card_id}` | Deletes the card and its comments; returns `204`; `404` if missing. |
+| DELETE | `/cards/{card_id}` | Deletes the card and its comments (admin only); returns `204`; `404` if missing. |
 | POST | `/cards/{card_id}/comments` | Adds a comment; returns `201`; `404` if the card is missing. |
 | GET | `/cards/{card_id}/comments` | Lists the card's comments; `404` if the card is missing. |
 | POST | `/prd/preview` | Uploads a PDF and returns draft cards and ambiguities; does not save cards. |
-| POST | `/assistant/chat` | Answers a read-only question about the board using `{"message": "..."}` and returns `{"reply": "..."}`. |
+| POST | `/assistant/chat` | Answers a question about the board using `{"message": "..."}` and returns `{"reply": "..."}`; may also return an unsaved `proposal`. |
+| POST | `/auth/login` | Exchanges a username and password for a bearer token. |
+| POST | `/auth/logout` | Revokes the bearer token; returns `204`. |
+
+All endpoints except `GET /`, `GET /health`, `POST /auth/login`, and `POST /auth/logout` require `Authorization: Bearer <token>`. A missing, invalid, or expired token returns `401`.
+
+The assistant's **answers are read-only**. It may additionally return a proposed `create_card`, `move_card`, or `add_comment` action. That proposal is not a database write: it is applied only when the user explicitly confirms it in the frontend, which then calls the normal card and comment endpoints and is subject to their usual validation and authorization checks.
+
+## Authentication and Roles
+
+- Users are stored server-side; passwords are salted and hashed with scrypt.
+- Login returns an opaque bearer token. Only the token's hash is stored, and tokens expire after 8 hours.
+- Two roles exist: `admin` and `member`.
+- The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing.
+- All card, comment, assistant, and PRD operations require a signed-in user.
+- `member` may list and read cards, create cards, update card fields including status and assignee, add and list comments, use the assistant, and use PRD preview.
+- `admin` may do everything a member may do, and is additionally the only role allowed to delete cards. A member's attempt to delete a card returns `403`.
+- There is currently no endpoint to create, list, edit, or delete users. Additional members are created by direct database seeding (the tests do this); see the open decisions section.
 
 ## Validation and Error Rules
 
@@ -61,9 +82,15 @@ An illegal transition returns HTTP `409` with `{"detail": "Illegal card status t
 - Description longer than 1000 characters.
 - Invalid `status` value.
 - Explicitly null `status` on update; detail is `"Status cannot be null"`.
-- Empty or whitespace-only `assignee`.
-- Comment `author` or `text` shorter than 1 character.
+- Explicitly null `title` on update; detail is `"Title cannot be null"`.
+- Explicitly null `description` on update; detail is `"Description cannot be null"`.
+- Empty or whitespace-only `assignee`; assignee longer than 100 characters.
+- Comment `text` shorter than 1 character or longer than 5000 characters.
+- Assistant `message` that is empty or whitespace-only; detail is `"Message cannot be empty"`.
 - Malformed request bodies or wrong field types.
+- A PRD with no readable sections, or a PRD breakdown that produced no draft cards.
+
+Comment `author` sent in a request body is ignored. The stored author is always the authenticated username, which is at most 100 characters.
 
 ### HTTP 409 — Illegal status transition
 
@@ -71,16 +98,23 @@ An illegal transition returns HTTP `409` with `{"detail": "Illegal card status t
 
 ### Other errors
 
+- `401` — not authenticated, or the bearer token is invalid or expired.
+- `403` — the authenticated user lacks the required role (card deletion requires `admin`).
 - `404` — card not found, including comment operations on a missing card.
 - `400` — PRD upload is not a PDF or is not a valid PDF.
-- `413` — PRD upload exceeds 10 MB.
+- `413` — PRD upload exceeds 10 MB, or exceeds the page limit (50 pages, or 20 pages with OCR), or extracted text exceeds 50,000 characters.
+- `429` — too many failed logins, or an AI quota is exhausted. A `Retry-After` header is returned.
+- `503` — the assistant or OCR service is unavailable.
 
 ## Comments and Assignment
 
 **Comments**
 - A comment has `id`, `card_id`, `author`, and `text`.
-- `author` and `text` are required and must contain at least one character.
+- `author` and `text` are required and must contain at least one character; stored `author` is limited to 100 characters and `text` to 5000 characters.
+- `author` is always the authenticated username. A client-supplied `author` is ignored.
 - Comments belong to an existing card.
+- Any authenticated user may comment on any existing card.
+- There is no endpoint to edit or delete an individual comment.
 - Deleting a card also deletes its comments.
 
 **Assignment**
@@ -88,15 +122,95 @@ An illegal transition returns HTTP `409` with `{"detail": "Illegal card status t
 - `PATCH /cards/{card_id}` can assign, change, or remove the assignee.
 - Sending `"assignee": null` removes the assignment.
 - Blank or whitespace-only assignees return `422`.
+- `assignee` is limited to 100 characters and is currently a free-text label, not a reference to a user account.
+- Cards have no separate owner or creator field. Any authenticated user may edit any card (see open decisions).
 
 ## SQLite Persistence
 
 - Data is stored in `cards.db` using the `cards`, `comments`, and `counters` tables.
+- Authentication and quota state use additional `users`, `sessions`, `login_attempts`, and `ai_usage` tables.
 - On startup, the schema is initialized and persisted cards and comments are loaded into the application.
 - Card and comment writes are persisted immediately, so data survives backend restarts.
 - Card and comment IDs are tracked in the `counters` table and are never reused after deletion or restart. Existing databases without counters are initialized from their highest stored IDs.
 - Deleting a card removes the card and its comments in one database transaction.
 - Automated tests use isolated temporary SQLite databases and do not modify the real `cards.db`.
+
+## Current Implemented Behavior
+
+This section describes how the running application behaves today. It is descriptive, not a new requirement. Where behavior goes beyond the original requirements, it is noted here.
+
+### Permissions
+
+- Every card, comment, assistant, and PRD route requires a bearer token; otherwise `401`.
+- `member` can create cards, read all cards, update any card's title, description, status, or assignee, add and list comments on any card, use the assistant, and use PRD preview.
+- `admin` can do everything a member can, and is the only role allowed to delete a card. A member's delete attempt returns `403`.
+- No endpoint creates users. The first admin comes from bootstrap environment variables; additional members currently require direct database seeding.
+- The frontend hides the delete control for non-admins and repeats the admin check before issuing a delete.
+
+### Card operations
+
+- Creating a card returns `201`, a server-assigned ID, and status `spec`.
+- `PATCH` applies only supplied fields; omitted fields are unchanged. Sending the card's current status is accepted and changes nothing.
+- Explicitly null `status`, `title`, or `description` returns `422` with the corresponding `... cannot be null` detail.
+- Deleting a card returns `204`, removes the card and its comments in one database transaction, and returns `404` if the card is missing.
+- Card and comment IDs come from the `counters` table and are never reused.
+- No creator or owner is recorded, and no per-card access check exists.
+
+### Status transitions
+
+- Only `spec → ready → in_progress → review → done` is accepted, one stage at a time.
+- `review` may only move to `done`; `done` is terminal.
+- Backward, skipped, and post-`done` moves return `409` with `"Illegal card status transition"`.
+- The assistant validates move proposals against the same transition map.
+
+### Comment authorship
+
+- A stored comment has `id`, `card_id`, `author`, and `text`.
+- `author` is always the authenticated username; any `author` in the request body is ignored.
+- Any authenticated user may comment on any existing card.
+- Comments cannot be edited or deleted individually; they are removed only when their card is deleted.
+
+### AI assistant
+
+- `/assistant/chat` answers from a snapshot of the persisted board and never writes to the database.
+- It may return at most one proposal: create a card, move a card, or add a comment.
+- The proposal is validated server-side (existing card, legal transition, valid comment text) before being returned.
+- The frontend shows the proposal and requires an explicit Confirm or Cancel. Confirm is the only path that writes, and it calls the normal card or comment endpoint, so validation and role checks still apply. Cancel discards it. Only one proposal may be pending at a time.
+- Empty messages return `422`; assistant failures return `503`; usage is limited per user (10 requests per 60 seconds).
+
+### PRD preview and selected-card approval
+
+- `/prd/preview` validates the upload (PDF extension, PDF signature, 10 MB limit, 50 pages or 20 with OCR, 50,000 extracted characters), returns draft cards and ambiguities, and saves nothing.
+- Each draft contains `title`, `goal`, `acceptance_criteria`, `dependencies`, `prd_section`, and `possible_duplicate`; the duplicate flag is advisory.
+- The frontend lets the user select drafts and confirm "Add selected"; each selected draft is created with `POST /cards` as a `spec`, unassigned card.
+- The created description is assembled from the draft's goal, acceptance criteria, dependencies, and source section, then truncated to the 1000-character description limit. There is no edit-before-add step; later changes use `PATCH`.
+- Successful drafts are removed from the preview list and failures are counted and reported.
+- Usage is limited per user (5 previews per hour, 3 of them OCR).
+
+### Validation limits
+
+- `title`: 1–100 characters; whitespace-only or invisible-only titles are rejected.
+- `description`: at most 1000 characters; defaults to `""`.
+- `assignee`: at most 100 characters; `null` allowed; blank, whitespace-only, or invisible-only values rejected.
+- `status`: one of the five defined values.
+- Comment `text`: 1–5000 characters; invisible-only text rejected.
+- Assistant `message`: at most 4000 characters.
+- PRD upload: at most 10 MB.
+
+### HTTP status codes
+
+`200`, `201`, and `204` for success; `400` for a non-PDF or invalid PDF; `401` for missing or invalid authentication; `403` for insufficient role; `404` for a missing card; `409` for an illegal transition; `413` for oversized uploads or too many pages; `422` for invalid data; `429` for login lockout or exhausted AI quota; `503` for an unavailable assistant or OCR service.
+
+## Open Product Decisions — Instructor Confirmation Required
+
+These items are unresolved. The recommendations below are proposals only; they are **not** approved requirements, and current behavior stays as described until the instructor decides.
+
+1. **Card ownership versus assignee.** No card records its creator; `assignee` is a free-text label, and any signed-in user may edit any card. *Proposal:* keep `assignee` descriptive for now, or later require it to match a user account. Decide whether editing should be limited to a card's creator or assignee.
+2. **Member permissions.** The original requirements do not define roles. Currently members may change any card's fields and status; only deletion is admin-only. *Proposal:* keep this split and document it, unless members should be read-only or limited to cards assigned to them.
+3. **Review returning to In Progress.** The requirements forbid backward moves, and the implementation enforces that. *Proposal:* keep `review → in_progress` forbidden unless the instructor explicitly approves a rework path; that change would require code and tests.
+4. **User and member creation.** Members can only be added by seeding the database directly; there is no user-management API or UI. *Proposal:* add an admin-only user-creation endpoint and screen, or document manual seeding as the supported onboarding path.
+5. **Editing drafts before approval.** Selected PRD drafts are created immediately from generated text, with goal and criteria flattened into a truncated description. *Proposal:* allow editing a draft's title and description in the preview before creating it, without changing draft generation.
+6. **Assistant write proposals.** The original requirement describes the assistant as read-only, but the implementation offers proposals that write after confirmation. *Proposal:* treat "read-only answers plus explicitly confirmed proposals" as the intended behavior and record it in the requirements; otherwise proposal application would need to be removed.
 
 ## Acceptance Criteria
 
@@ -109,3 +223,7 @@ An illegal transition returns HTTP `409` with `{"detail": "Illegal card status t
 - [ ] Cards, statuses, assignees, and comments survive a backend restart.
 - [ ] Deleted card and comment IDs are not reused after restart.
 - [ ] The board assistant and PRD preview use the persisted board state.
+- [ ] Requests without a valid bearer token return `401`; members can manage cards and comments, and only admins can delete cards (`403` otherwise).
+- [ ] The assistant's answers are read-only; any proposed action is applied only after explicit user confirmation through the normal endpoints.
+- [ ] PRD preview saves no cards; only selected drafts are added, as `spec` cards.
+- [ ] Comment authorship is taken from the authenticated user and cannot be set by the request body.
