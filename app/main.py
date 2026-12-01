@@ -29,6 +29,7 @@ import database
 from importer import (
     MAX_OCR_PDF_PAGES,
     MAX_PDF_PAGES,
+    OcrUnavailableError,
     PdfLimitError,
     pdf_page_count,
 )
@@ -456,6 +457,12 @@ async def preview_prd(
             raise HTTPException(
                 status_code=413,
                 detail=str(error),
+            ) from error
+
+        except OcrUnavailableError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="OCR service is unavailable.",
             ) from error
 
         except ValueError as error:

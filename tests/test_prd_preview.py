@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main_module
+import importer
 import prd_service
 from schemas import Breakdown, CardDraft
 
@@ -81,9 +82,10 @@ def make_breakdown():
     )
 
 
-def post_pdf(filename="prd.pdf", content=PDF_BYTES):
+def post_pdf(filename="prd.pdf", content=PDF_BYTES, use_ocr=False):
     return client.post(
         "/prd/preview",
+        params={"use_ocr": str(use_ocr).lower()},
         files={
             "file": (
                 filename,
@@ -276,3 +278,86 @@ def test_preview_does_not_create_board_cards(monkeypatch):
     assert response.status_code == 200
     assert after == before
     assert [card["id"] for card in after] == [existing["id"]]
+
+
+def test_corrupted_pdf_returns_safe_400():
+    response = post_pdf(
+        filename="corrupt.pdf",
+        content=b"%PDF-1.4\nthis is not a real pdf body",
+    )
+
+    assert response.status_code in (400, 422)
+    detail = response.json()["detail"]
+    assert detail in {
+        "Invalid PDF file.",
+        "No readable sections found in PDF",
+    }
+    assert "Traceback" not in detail
+    assert "corrupt.pdf" not in detail
+
+
+def test_missing_ocr_binary_returns_503(monkeypatch, tmp_path):
+    missing = tmp_path / "missing-tesseract"
+    monkeypatch.setenv("TESSERACT_CMD", str(missing))
+
+    response = post_pdf(use_ocr=True)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "OCR service is unavailable."
+    }
+    assert str(missing) not in response.text
+
+
+def test_working_ocr_uses_mocked_tesseract(monkeypatch):
+    calls = []
+
+    class Result:
+        stdout = "Users must be able to log in."
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        return Result()
+
+    monkeypatch.setenv("TESSERACT_CMD", "mocked-tesseract")
+    monkeypatch.setattr(
+        importer,
+        "_resolve_tesseract",
+        lambda: "mocked-tesseract",
+    )
+    monkeypatch.setattr(importer.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        prd_service,
+        "structured_completion",
+        lambda **kwargs: make_breakdown(),
+    )
+
+    response = post_pdf(use_ocr=True)
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert "fas" in calls[0]
+    assert response.json()["cards"][0]["title"] == "Build Login"
+
+
+def test_ocr_without_text_returns_422(monkeypatch):
+    class Result:
+        stdout = ""
+
+    monkeypatch.setattr(
+        importer,
+        "_resolve_tesseract",
+        lambda: "mocked-tesseract",
+    )
+    monkeypatch.setattr(
+        importer.subprocess,
+        "run",
+        lambda *args, **kwargs: Result(),
+    )
+
+    response = post_pdf(use_ocr=True)
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "OCR could not extract text from PDF"
+    }
