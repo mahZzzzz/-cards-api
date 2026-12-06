@@ -15,7 +15,36 @@ logger = logging.getLogger("cards.security")
 MAX_FIELD_LENGTH = 64
 MAX_METADATA_FIELDS = 8
 
+_SECURITY_HANDLER_ATTR = "_cards_security_handler"
+
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def configure_security_logging(level: int = logging.INFO) -> logging.Logger:
+    """Configure the audit logger for normal application startup.
+
+    The logger is independent of the root logger so INFO-level audit events
+    are emitted even when the root logger stays at its default WARNING level.
+    The dedicated handler writes message-only output because every message is
+    already a sanitized JSON payload, and the guard keeps repeated startup
+    from installing duplicate handlers.
+    """
+
+    logger.setLevel(level)
+
+    installed = any(
+        getattr(handler, _SECURITY_HANDLER_ATTR, False)
+        for handler in logger.handlers
+    )
+
+    if not installed:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        setattr(handler, _SECURITY_HANDLER_ATTR, True)
+        logger.addHandler(handler)
+
+    return logger
+
 
 
 def _clean(value, max_length=MAX_FIELD_LENGTH) -> str:

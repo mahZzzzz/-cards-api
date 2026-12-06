@@ -263,6 +263,8 @@ def test_audit_events_never_contain_secrets(
     assert seeded_users["password"] not in text
     assert token not in text
     assert auth.hash_token(token) not in text
+    assert stored_hash not in text
+    assert "forged-token-value" not in text
 
 
 # The tests below intentionally do not call caplog.set_level or touch the
@@ -350,5 +352,3 @@ def test_admin_card_deletion_is_audited_once_as_deployed(
     assert events[0]["outcome"] == "success"
     assert events[0]["card_id"] == card_id
     assert events[0]["actor_id"] == seeded_users["admin"]["id"]
-    assert stored_hash not in text
-    assert "forged-token-value" not in text

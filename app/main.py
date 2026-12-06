@@ -28,7 +28,10 @@ from fastapi import File, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 import database
-from app.security_logging import log_security_event
+from app.security_logging import (
+    configure_security_logging,
+    log_security_event,
+)
 from importer import (
     MAX_OCR_PDF_PAGES,
     MAX_PDF_PAGES,
@@ -73,6 +76,7 @@ def _enforce_ai_quota(
 
 @asynccontextmanager
 async def lifespan(_app):
+    configure_security_logging()
     initialize_storage()
     yield
 
