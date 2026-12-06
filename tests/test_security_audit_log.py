@@ -30,6 +30,38 @@ def security_events(caplog, event=None):
     return records
 
 
+def audit_events_as_deployed(caplog, event=None):
+    """Collect audit records without changing the logger's level.
+
+    Record identity is de-duplicated so a record that is handled both by the
+    logger's own handler and by propagation cannot be counted twice.
+    """
+
+    events = []
+    seen = set()
+
+    for record in caplog.records:
+        if id(record) in seen:
+            continue
+        seen.add(id(record))
+
+        payload = getattr(record, "security", None)
+
+        if payload is None:
+            continue
+
+        if event is not None and payload["event"] != event:
+            continue
+
+        events.append(payload)
+
+    return events
+
+
+def security_logger():
+    return logging.getLogger(LOGGER_NAME)
+
+
 def login_payload(seeded_users, role="admin", password=None):
     return {
         "username": seeded_users[role]["username"],
@@ -231,5 +263,92 @@ def test_audit_events_never_contain_secrets(
     assert seeded_users["password"] not in text
     assert token not in text
     assert auth.hash_token(token) not in text
+
+
+# The tests below intentionally do not call caplog.set_level or touch the
+# logger level. They exercise the configuration that normal uvicorn startup
+# must provide, so they fail while that configuration is missing.
+
+
+def test_lifespan_configures_security_logger_at_info(seeded_users, caplog):
+    with TestClient(main_module.app):
+        logger = security_logger()
+
+        assert logger.level == logging.INFO
+        assert logger.isEnabledFor(logging.INFO)
+        assert len(logger.handlers) == 1
+
+
+def test_repeated_lifespan_startup_does_not_duplicate_handlers(
+    seeded_users,
+    caplog,
+):
+    with TestClient(main_module.app):
+        pass
+
+    with TestClient(main_module.app):
+        logger = security_logger()
+
+        assert logger.level == logging.INFO
+        assert len(logger.handlers) == 1
+
+
+def test_successful_login_is_audited_once_as_deployed(
+    seeded_users,
+    caplog,
+):
+    with TestClient(main_module.app) as client:
+        response = client.post(
+            "/auth/login",
+            json=login_payload(seeded_users),
+        )
+
+    assert response.status_code == 200
+    events = audit_events_as_deployed(caplog, "auth.login.succeeded")
+
+    assert len(events) == 1
+    assert events[0]["outcome"] == "success"
+    assert events[0]["actor_id"] == seeded_users["admin"]["id"]
+    assert response.json()["access_token"] not in caplog.text
+
+
+def test_logout_is_audited_once_as_deployed(
+    seeded_users,
+    caplog,
+):
+    with TestClient(main_module.app) as client:
+        login = client.post("/auth/login", json=login_payload(seeded_users))
+        token = login.json()["access_token"]
+        client.headers["Authorization"] = f"Bearer {token}"
+
+        assert client.post("/auth/logout").status_code == 204
+
+    events = audit_events_as_deployed(caplog, "auth.logout")
+
+    assert len(events) == 1
+    assert events[0]["outcome"] == "success"
+    assert events[0]["actor_id"] == seeded_users["admin"]["id"]
+
+
+def test_admin_card_deletion_is_audited_once_as_deployed(
+    seeded_users,
+    admin_token,
+    caplog,
+):
+    with TestClient(main_module.app) as client:
+        client.headers["Authorization"] = f"Bearer {admin_token}"
+        card_id = client.post(
+            "/cards",
+            json={"title": "Deletion audit card"},
+        ).json()["id"]
+
+        assert client.delete(f"/cards/{card_id}").status_code == 204
+
+    events = audit_events_as_deployed(caplog, "card.deleted")
+
+    assert len(events) == 1
+    assert events[0]["outcome"] == "success"
+    assert events[0]["card_id"] == card_id
+    assert events[0]["actor_id"] == seeded_users["admin"]["id"]
     assert stored_hash not in text
     assert "forged-token-value" not in text
