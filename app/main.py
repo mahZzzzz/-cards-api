@@ -467,6 +467,7 @@ async def list_comments(
 
 @app.post("/prd/preview", response_model=Breakdown)
 async def preview_prd(
+    http_request: Request,
     file: UploadFile = File(...),
     use_ocr: bool = False,
     _user: dict = Depends(get_current_user),
@@ -572,6 +573,23 @@ async def preview_prd(
                 detail=str(error)
             ) from error
 
+        except RuntimeError as error:
+            log_security_event(
+                "ai.prd.unavailable",
+                outcome="failure",
+                request=http_request,
+                actor=_user,
+                status=503,
+                error_type="model_failure",
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The PRD service is temporarily unavailable. "
+                    "Please try again."
+                ),
+            ) from error
+
     return breakdown
 
 
@@ -590,10 +608,11 @@ class AssistantReply(BaseModel):
     response_model_exclude_none=True,
 )
 async def assistant_chat(
-    request: AssistantMessage,
+    http_request: Request,
+    payload: AssistantMessage,
     _user: dict = Depends(get_current_user),
 ):
-    if not request.message.strip():
+    if not payload.message.strip():
         raise HTTPException(
             status_code=422,
             detail="Message cannot be empty",
@@ -618,12 +637,20 @@ async def assistant_chat(
     try:
         reply, proposal = await run_in_threadpool(
             answer_board_request,
-            request.message,
+            payload.message,
             current_cards,
             _user["username"],
         )
 
     except Exception as error:
+        log_security_event(
+            "ai.assistant.unavailable",
+            outcome="failure",
+            request=http_request,
+            actor=_user,
+            status=503,
+            error_type="model_failure",
+        )
         raise HTTPException(
             status_code=503,
             detail=(

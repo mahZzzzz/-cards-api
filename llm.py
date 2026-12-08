@@ -74,12 +74,12 @@ def chat_completion(
             return response
 
         except Exception as error:
-            errors.append(f"{model}: {error}")
+            errors.append(f"{model}: {type(error).__name__}")
 
             logger.warning(
-                "Model %s failed: %s",
+                "Model %s failed with %s",
                 model,
-                error,
+                type(error).__name__,
             )
 
     raise RuntimeError(
@@ -133,12 +133,12 @@ def structured_completion(
             return result
 
         except Exception as error:
-            errors.append(f"{model}: {error}")
+            errors.append(f"{model}: {type(error).__name__}")
 
             logger.warning(
-                "Structured completion failed for model %s: %s",
+                "Structured completion failed for model %s with %s",
                 model,
-                error,
+                type(error).__name__,
             )
 
     raise RuntimeError(
