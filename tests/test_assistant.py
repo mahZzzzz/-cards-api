@@ -1,4 +1,5 @@
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -636,6 +637,71 @@ def test_llm_failure_returns_503_without_writes(monkeypatch):
     assert client.get("/cards").json() == before
 
 
+def test_assistant_model_failure_is_logged_once_without_details(
+    monkeypatch,
+    seeded_users,
+    caplog,
+):
+    """N-2: assistant 503 is audited once and never leaks internals."""
+
+    caplog.set_level(logging.DEBUG, logger="cards.security")
+
+    secret = "sk-assistant-n2-do-not-disclose"
+    user_message = "Private board idea that must never be logged"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(
+            "All configured models failed:\n"
+            f"model-a: 401 invalid_api_key={secret} for {user_message}"
+        )
+
+    monkeypatch.setattr(assistant_service, "chat_completion", fail)
+
+    before = client.get("/cards").json()
+    response = client.post(
+        "/assistant/chat",
+        json={"message": user_message},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": (
+            "The assistant is temporarily unavailable. "
+            "Please try again."
+        )
+    }
+
+    body = response.text
+    assert secret not in body
+    assert user_message not in body
+    assert "invalid_api_key" not in body
+    assert "Traceback" not in body
+
+    events = [
+        record.security
+        for record in caplog.records
+        if getattr(record, "security", None) is not None
+        and record.security["event"] == "ai.assistant.unavailable"
+    ]
+    assert len(events) == 1
+
+    event = events[0]
+    assert event["outcome"] == "failure"
+    assert event["status"] == 503
+    assert event["route"] == "/assistant/chat"
+    assert event["method"] == "POST"
+    assert event["actor_id"] == seeded_users["admin"]["id"]
+
+    text = caplog.text
+    assert secret not in text
+    assert user_message not in text
+    assert "All configured models failed" not in text
+    assert "invalid_api_key" not in text
+    assert "Traceback" not in text
+
+    assert client.get("/cards").json() == before
+
+
 def test_llm_chat_completion_falls_back_to_next_model(monkeypatch):
     import llm
 
@@ -672,6 +738,52 @@ def test_llm_chat_completion_falls_back_to_next_model(monkeypatch):
 
     assert attempted_models == ["first-model", "second-model"]
     assert response.choices == []
+
+
+def test_llm_does_not_log_raw_provider_exception_text(monkeypatch, caplog):
+    """N-2: llm.py log records must not carry provider error strings."""
+
+    import llm
+
+    secret = "sk-provider-n2-do-not-log"
+    echoed_document = "Users must be able to log in."
+
+    class FakeCompletions:
+        def create(self, model, messages, **kwargs):
+            raise RuntimeError(
+                f"401 invalid_api_key={secret} "
+                f"while processing {echoed_document}"
+            )
+
+    class FakeChat:
+        def __init__(self):
+            self.completions = FakeCompletions()
+
+    class FakeGroq:
+        def __init__(self, **kwargs):
+            self.chat = FakeChat()
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "Groq", FakeGroq)
+    monkeypatch.setattr(
+        llm,
+        "get_models",
+        lambda: ["first-model", "second-model"],
+    )
+
+    caplog.set_level(logging.DEBUG, logger="llm")
+
+    with pytest.raises(RuntimeError):
+        llm.chat_completion(
+            messages=[
+                {"role": "user", "content": echoed_document},
+            ]
+        )
+
+    text = caplog.text
+    assert secret not in text
+    assert echoed_document not in text
+    assert "invalid_api_key" not in text
 
 
 def test_endpoint_falls_back_when_primary_model_fails(monkeypatch):
