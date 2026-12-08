@@ -11,8 +11,9 @@ Anything labelled *Proposed* is a recommendation and is **not** implemented.
 **Basis:** `app/main.py`, `app/auth.py`, `app/security_logging.py`,
 `app/models.py`, `database.py`, `importer.py`, `prd_service.py`,
 `assistant_service.py`, `llm.py`, `embeddings.py`, `schemas.py`,
-`frontend/app.js`, `frontend/index.html`, `requirements.txt`, `pytest.ini`,
-`tests/conftest.py`, `.github/workflows/tests.yml`, `README.md`, `.gitignore`.
+`frontend/app.js`, `frontend/index.html`, `scripts/`, `requirements.txt`,
+`pytest.ini`, `tests/conftest.py`, `.github/workflows/tests.yml`,
+`README.md`, `.gitignore`.
 
 **Legends.** Status: *Implemented* (control present and exercised by tests),
 *Partial* (control present with a known limitation), *Open* (no control).
@@ -52,6 +53,7 @@ events are emitted but not shipped, retained or alerted on.
 | `llm.py` | Groq/OpenAI clients, model fallback, structured completion, attempt logging | 16-36, 39-60 |
 | `embeddings.py`, `schemas.py` | Similarity search for PRD dedup; response schemas | — |
 | `frontend/app.js`, `frontend/index.html` | Static SPA: auth screen, board, confirm/cancel proposal UI | `app.js:2`, 19-47, 103-148, 1190-1235 |
+| `scripts/` | Manual operator checks (`check_*.py`), outside the automated suite; each is inert on import and guarded by `if __name__ == "__main__"` | `README.md` — Manual Checks |
 
 **Layering.** HTTP routes in `app/main.py` and `app/auth.py` → Pydantic
 validation in `app/models.py` → pure service functions (`prd_service.py`,

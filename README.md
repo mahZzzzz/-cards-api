@@ -196,3 +196,29 @@ python -m coverage report -m
 An automatic pytest fixture resets the in-memory
 card storage before each test to prevent tests
 from interfering with each other.
+
+### Manual Checks
+
+`pytest` collects only `tests/`. The helper programs under
+`scripts/` are manual operator checks, not automated tests: they
+call the Groq API, run local Tesseract OCR, load the embedding
+model or write extracted-text files, so they are excluded from
+collection by `testpaths` and `norecursedirs` in `pytest.ini`.
+Each one is inert on import and only runs when executed directly
+from the repository root:
+
+| Script | What it checks | Needs |
+|---|---|---|
+| `scripts/check_groq.py` | Groq chat completion validates a `Breakdown` | `GROQ_API_KEY` |
+| `scripts/check_instructor.py` | instructor-based structured card extraction | `GROQ_API_KEY` |
+| `scripts/check_llm.py` | model fallback after a dead primary model | `GROQ_API_KEY` |
+| `scripts/check_ocr.py` | PyMuPDF page rendering plus Tesseract OCR | Tesseract, `sample_prds/sample.pdf` |
+| `scripts/check_importer.py` | plain-text PDF section extraction | `sample_prds/sample_english.pdf` |
+| `scripts/check_similarity.py` | embedding similarity ranking for titles | sentence-transformer model |
+| `scripts/check_persian_pdf_to_cards.py` | end-to-end Persian PDF → draft cards | `GROQ_API_KEY`, Tesseract, `sample_prds/sample.pdf` |
+
+Example:
+
+```bash
+python scripts/check_importer.py
+```
