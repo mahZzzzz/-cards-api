@@ -7,6 +7,7 @@ normalization, so Persian ZWNJ, diacritics and emojis survive intact.
 import pytest
 
 import app.main as main_module
+from app.models import _has_meaningful_text
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,21 @@ BLANK_ONLY_VALUES = [
     "\x00",  # control character
     "\u064e",  # combining mark alone (Arabic fatha)
 ]
+
+# Finding N-4: characters that Unicode classifies as a letter or a symbol, but
+# that render as nothing. A category-only visibility test accepts them, so an
+# "invisible-only" title, comment or assignee is stored as if it were text.
+N4_INVISIBLE_ONLY_VALUES = [
+    "\u3164",  # HANGUL FILLER (Lo, default-ignorable)
+    "\uffa0",  # HALFWIDTH HANGUL FILLER (Lo, default-ignorable)
+    "\u2800",  # BRAILLE PATTERN BLANK (So, empty cell)
+    "\u3164\u2800",  # two invisible characters, no visible text
+    " \u3164 ",  # padded with ordinary whitespace
+    "\u2800\u200b\u00a0",  # blank cell plus zero-width and non-breaking space
+    "\u3164\u200c\u200d\u2800",
+]
+
+BLANK_ONLY_VALUES += N4_INVISIBLE_ONLY_VALUES
 
 
 def _create_card(client, title="A card"):
@@ -128,3 +144,82 @@ def test_valid_unicode_assignee_is_preserved(admin_client):
 
     assert response.status_code == 201
     assert response.json()["assignee"] == assignee
+
+
+# ---------------------------------------------------------------------------
+# Finding N-4: characters that Unicode calls a letter or a symbol but that
+# render as nothing must not count as meaningful text, while genuinely visible
+# Unicode (Persian, ZWNJ inside words, real Braille cells) must keep working
+# and be stored exactly as sent.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", N4_INVISIBLE_ONLY_VALUES)
+def test_invisible_only_strings_are_not_meaningful_text(value):
+    assert _has_meaningful_text(value) is False
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "می\u200cروم",  # Persian with a real ZWNJ half-space
+        "⠓⠑⠇⠇⠕",  # Braille letters, not the blank cell
+        "برنامه\u200cنویس ⠏",
+        "A\u3164B",  # invisible filler between two visible letters
+        "\u2800 done",  # blank cell plus a real word
+        "🎉",
+        "12345",
+    ],
+)
+def test_meaningful_unicode_is_recognized(value):
+    assert _has_meaningful_text(value) is True
+
+
+def test_braille_and_half_space_text_is_stored_unchanged(admin_client):
+    title = "⠓⠑⠇⠇⠕ می\u200cروم"
+    description = "برنامه\u200cنویس ⠏ مُحَمَّد"
+    comment_text = "⠁⠃ متن \u2800 واقعی"
+    assignee = "Ali \u2800 ✅"
+
+    created = admin_client.post(
+        "/cards",
+        json={
+            "title": title,
+            "description": description,
+            "assignee": assignee,
+        },
+    )
+
+    assert created.status_code == 201
+    card = created.json()
+
+    # Nothing may be stripped, folded or normalized on the way in.
+    assert card["title"] == title
+    assert card["description"] == description
+    assert card["assignee"] == assignee
+
+    comment = admin_client.post(
+        f"/cards/{card['id']}/comments", json={"text": comment_text}
+    )
+
+    assert comment.status_code == 201
+    assert comment.json()["text"] == comment_text
+
+    stored = admin_client.get(f"/cards/{card['id']}").json()
+    assert stored["title"] == title
+
+    assert admin_client.patch(
+        f"/cards/{card['id']}", json={"title": title}
+    ).status_code == 200
+
+
+def test_invisible_character_inside_meaningful_text_survives(admin_client):
+    title = "کار\u3164بر"
+
+    created = admin_client.post("/cards", json={"title": title})
+
+    assert created.status_code == 201
+    assert created.json()["title"] == title
+    assert admin_client.get(f"/cards/{created.json()['id']}").json()[
+        "title"
+    ] == title
