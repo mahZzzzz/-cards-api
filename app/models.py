@@ -21,15 +21,29 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+# Characters that Unicode classes as a letter or a symbol, yet render as
+# nothing: the Hangul fillers are default-ignorable code points and the empty
+# Braille cell is a blank glyph. A category-only test accepts them, so a title
+# made solely of them looks like text while displaying nothing.
+_INVISIBLE_TEXT_CHARS = frozenset("\u3164\uFFA0\u2800")
+
+
 def _has_meaningful_text(value: str) -> bool:
     """Return True when the string has at least one visible character.
 
     Letters, numbers, punctuation and symbols count as visible. Whitespace,
     control characters, zero-width formatters (ZWSP/ZWNJ/ZWJ) and combining
-    marks on their own do not.
+    marks on their own do not, and neither do the visually empty characters in
+    _INVISIBLE_TEXT_CHARS. The value is only inspected, never modified, so
+    Persian text, ZWNJ inside words, real Braille symbols and emoji are stored
+    exactly as sent.
     """
 
-    return any(unicodedata.category(char)[0] in "LNPS" for char in value)
+    return any(
+        unicodedata.category(char)[0] in "LNPS"
+        and char not in _INVISIBLE_TEXT_CHARS
+        for char in value
+    )
 
 
 def _validate_text(value: str) -> str:

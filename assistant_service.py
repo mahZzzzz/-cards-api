@@ -195,15 +195,32 @@ class AddCommentProposal(BaseModel):
     text: str
 
 
-# Arabic letter variants that users commonly type instead of the Persian forms.
-# Applied only to search comparisons, never to stored or returned card text.
-_PERSIAN_SEARCH_VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
+# Arabic letter variants that users commonly type instead of the Persian forms,
+# plus the separators that must never affect matching: the Persian half-space
+# (ZWNJ) and the zero-width space behave as word boundaries. Applied only to
+# search comparisons, never to stored or returned card text.
+_PERSIAN_SEARCH_VARIANTS = str.maketrans(
+    {
+        "ك": "ک",
+        "ي": "ی",
+        "\u200c": " ",
+        "\u200b": " ",
+    }
+)
 
 
 def _normalize_for_search(text: str) -> str:
-    """Fold Arabic/Persian letter variants for matching only."""
+    """Fold letter variants and separators for matching only.
 
-    return text.translate(_PERSIAN_SEARCH_VARIANTS).casefold()
+    A half-space counts as an ordinary space, so "می‌روم" and "می روم" match
+    each other in either direction. Runs of whitespace then collapse, which
+    makes repeated or padded separators equivalent. Matching stays substring
+    based: spaces are never removed, so an unrelated run of letters cannot
+    match across a word boundary.
+    """
+
+    folded = text.translate(_PERSIAN_SEARCH_VARIANTS).casefold()
+    return " ".join(folded.split())
 
 
 def search_cards_tool(
@@ -212,7 +229,7 @@ def search_cards_tool(
 ) -> list[dict]:
     """Search existing cards without changing them."""
 
-    query = _normalize_for_search(query.strip())
+    query = _normalize_for_search(query)
 
     if not query:
         return cards
