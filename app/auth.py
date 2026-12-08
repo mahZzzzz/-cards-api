@@ -37,6 +37,15 @@ MAX_FAILED_LOGINS = 5
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_LOCKOUT_SECONDS = 15 * 60
 
+# Finding N-3: a second, aggregate limit per client address across every
+# username, so rotating usernames cannot keep a password spray running forever.
+# It is deliberately higher than MAX_FAILED_LOGINS so a legitimate user who
+# mistypes a password repeatedly never reaches it.
+MAX_FAILED_LOGINS_PER_IP = 20
+
+# Finding N-3: minimum length accepted for the bootstrap admin password.
+MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH = 15
+
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -203,17 +212,39 @@ def _rate_limited(locked_until: datetime) -> HTTPException:
     )
 
 
-def _login_attempt_key(request: Request, username: str) -> str:
-    """Key failures by client address and normalized username.
+def _client_ip(request: Request) -> str:
+    """Return the peer address of the connection.
 
-    X-Forwarded-For is deliberately ignored because it is client-controlled
-    unless a trusted proxy has been configured.
+    Forwarded headers such as X-Forwarded-For and X-Real-IP are deliberately
+    ignored because they are client-controlled unless a trusted proxy has been
+    configured; honouring them would let an attacker choose their own bucket.
     """
 
-    client_host = request.client.host if request.client else "unknown"
-    normalized = " ".join(username.split()).casefold()
-    material = f"{client_host}\0{normalized}".encode("utf-8")
+    return request.client.host if request.client else "unknown"
+
+
+def _attempt_key(scope: str, *parts: str) -> str:
+    """Hash one rate-limit key with its scope as the leading field.
+
+    Keeping the scope first means an all-whitespace username, which normalizes
+    to an empty string, can never collide with the aggregate per-IP key.
+    """
+
+    material = "\0".join((scope, *parts)).encode("utf-8")
     return hashlib.sha256(material).hexdigest()
+
+
+def _login_attempt_key(request: Request, username: str) -> str:
+    """Key failures by client address and normalized username."""
+
+    normalized = " ".join(username.split()).casefold()
+    return _attempt_key("account", _client_ip(request), normalized)
+
+
+def _ip_attempt_key(request: Request) -> str:
+    """Key failures by client address alone, across all usernames."""
+
+    return _attempt_key("ip", _client_ip(request))
 
 
 def _parse_timestamp(value: str | None) -> datetime | None:
@@ -327,7 +358,9 @@ def require_admin(
 def ensure_bootstrap_admin():
     """Create the first admin from environment variables when needed.
 
-    Startup must fail rather than fall back to default credentials.
+    Startup must fail rather than fall back to default credentials, and rather
+    than accept a bootstrap password that is too short to resist an offline
+    crack of the stored hash.
     """
 
     if database.count_users() > 0:
@@ -341,6 +374,16 @@ def ensure_bootstrap_admin():
             "No users exist and bootstrap credentials are missing. "
             "Set BOOTSTRAP_ADMIN_USERNAME and BOOTSTRAP_ADMIN_PASSWORD "
             "before starting the API."
+        )
+
+    # The length is measured on the raw value, because surrounding whitespace
+    # belongs to the secret. The password itself is never disclosed.
+    if len(password) < MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH:
+        raise RuntimeError(
+            "BOOTSTRAP_ADMIN_PASSWORD is too short to bootstrap an admin. "
+            f"Set BOOTSTRAP_ADMIN_PASSWORD to at least "
+            f"{MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH} characters before "
+            "starting the API."
         )
 
     database.create_user(
@@ -357,22 +400,42 @@ def login(credentials: LoginRequest, request: Request):
 
     now = _utcnow()
     attempt_key = _login_attempt_key(request, credentials.username)
-    attempt = database.get_login_attempt(attempt_key)
-    locked_until = _parse_timestamp(
-        attempt["locked_until"] if attempt is not None else None
+    ip_attempt_key = _ip_attempt_key(request)
+
+    # Both scopes share the stored counter/window mechanism. Each entry is
+    # (key, failure limit, audit reason) and both are enforced before any
+    # password is verified.
+    limits = (
+        (attempt_key, MAX_FAILED_LOGINS, "account_locked"),
+        (ip_attempt_key, MAX_FAILED_LOGINS_PER_IP, "ip_rate_limited"),
     )
 
-    if locked_until is not None and locked_until > now:
+    locked = []
+
+    for scoped_key, _limit, reason in limits:
+        attempt = database.get_login_attempt(scoped_key)
+        locked_until = _parse_timestamp(
+            attempt["locked_until"] if attempt is not None else None
+        )
+
+        if locked_until is not None and locked_until > now:
+            locked.append((locked_until, reason))
+
+    if locked:
+        # The latest expiry is the binding constraint, so Retry-After reflects
+        # how long the client actually has to wait.
+        binding_until, reason = max(locked, key=lambda entry: entry[0])
+
         log_security_event(
             "auth.login.rate_limited",
             outcome="failure",
             request=request,
             status=429,
             level=logging.WARNING,
-            reason="account_locked",
+            reason=reason,
             username=credentials.username,
         )
-        raise _rate_limited(locked_until)
+        raise _rate_limited(binding_until)
 
     user = database.get_user_by_username(credentials.username)
     stored_hash = (
@@ -383,13 +446,24 @@ def login(credentials: LoginRequest, request: Request):
     password_ok = verify_password(credentials.password, stored_hash)
 
     if user is None or not password_ok:
-        database.record_login_failure(
-            attempt_key,
-            now.isoformat(),
-            (now - timedelta(seconds=LOGIN_WINDOW_SECONDS)).isoformat(),
-            MAX_FAILED_LOGINS,
-            (now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)).isoformat(),
-        )
+        window_start_iso = (
+            now - timedelta(seconds=LOGIN_WINDOW_SECONDS)
+        ).isoformat()
+        locked_until_iso = (
+            now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)
+        ).isoformat()
+
+        # One failure is counted in both scopes, so rotating usernames still
+        # advances the aggregate per-IP limit.
+        for scoped_key, limit, _reason in limits:
+            database.record_login_failure(
+                scoped_key,
+                now.isoformat(),
+                window_start_iso,
+                limit,
+                locked_until_iso,
+            )
+
         log_security_event(
             "auth.login.failed",
             outcome="failure",
@@ -414,6 +488,8 @@ def login(credentials: LoginRequest, request: Request):
             # A rehash failure must not block an otherwise valid login.
             pass
 
+    # Only the per-account counter is cleared. A valid login must not launder
+    # the aggregate evidence of an ongoing spray from the same address.
     database.clear_login_failures(attempt_key)
     database.delete_expired_sessions(now.isoformat())
     token = issue_token(user["id"])
