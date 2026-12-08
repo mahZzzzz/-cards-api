@@ -1,5 +1,8 @@
 import base64
 import hashlib
+import json
+import logging
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -571,3 +574,337 @@ def test_login_does_not_downgrade_stronger_hash(seeded_users):
 
     assert response.status_code == 200
     assert _stored_hash(username) == before
+
+
+# ---------------------------------------------------------------------------
+# Instructor finding N-3: aggregate per-IP failed-login limit and
+# BOOTSTRAP_ADMIN_PASSWORD strength. These tests pin the agreed behaviour:
+# 20 failures per client IP across all usernames in a 15-minute window,
+# layered on top of the existing 5-per-(IP, username) limit.
+# ---------------------------------------------------------------------------
+
+N3_MAX_FAILED_LOGINS_PER_IP = 20
+N3_MIN_BOOTSTRAP_PASSWORD_LENGTH = 15
+WRONG_PASSWORD = "wrong-password-never-valid"
+TEST_CLIENT_IP = "198.51.100.9"
+
+
+def make_ip_client(client_ip=TEST_CLIENT_IP, port=41000):
+    """TestClient whose ASGI peer address is fully controlled."""
+
+    return TestClient(main_module.app, client=(client_ip, port))
+
+
+@pytest.fixture
+def stub_password_check(seeded_users, monkeypatch):
+    """Replace scrypt with a pure comparison so failures stay cheap.
+
+    Login semantics are preserved: only the seeded password verifies. The
+    rate-limiting logic under test does not depend on the KDF.
+    """
+
+    expected = seeded_users["password"]
+    monkeypatch.setattr(
+        auth,
+        "verify_password",
+        lambda password, stored_hash: password == expected,
+    )
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    """Advanceable UTC clock for auth; no test ever sleeps."""
+
+    state = {"now": datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)}
+    monkeypatch.setattr(auth, "_utcnow", lambda: state["now"])
+
+    def advance(seconds: int) -> datetime:
+        state["now"] = state["now"] + timedelta(seconds=seconds)
+        return state["now"]
+
+    return SimpleNamespace(advance=advance)
+
+
+@pytest.fixture
+def audit_log(caplog):
+    caplog.set_level(logging.INFO, logger="cards.security")
+    return caplog
+
+
+def audit_events(caplog, event=None):
+    """Deduplicated audit payloads captured by caplog."""
+
+    payloads = {}
+
+    for record in caplog.records:
+        payload = getattr(record, "security", None)
+        if payload is None:
+            continue
+        if event is not None and payload["event"] != event:
+            continue
+        payloads[id(record)] = payload
+
+    return list(payloads.values())
+
+
+def spray_usernames(count: int) -> list[str]:
+    # Distinct names, so no (IP, username) key ever reaches five failures.
+    return [f"spray-user-{index:03d}" for index in range(count)]
+
+
+def test_n3_rotating_usernames_trigger_aggregate_ip_lockout(
+    seeded_users,
+    stub_password_check,
+):
+    client = make_ip_client()
+
+    # Two-sided bound: fewer than 20 failures must not block, so a fix that
+    # counts the 20th attempt as blocked (or picks a tighter cap) also fails.
+    for username in spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP - 1):
+        response = client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        )
+        assert response.status_code == 401, username
+
+    assert client.post(
+        "/auth/login",
+        json={
+            "username": spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP)[-1],
+            "password": WRONG_PASSWORD,
+        },
+    ).status_code == 401
+
+    blocked = client.post(
+        "/auth/login",
+        json={"username": "spray-user-999", "password": WRONG_PASSWORD},
+    )
+
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
+    assert blocked.json()["detail"] == (
+        "Too many failed login attempts. Try again later."
+    )
+    assert WRONG_PASSWORD not in json.dumps(blocked.json())
+
+
+def test_n3_other_client_ip_is_not_locked_out(seeded_users, stub_password_check):
+    attacker = make_ip_client(TEST_CLIENT_IP)
+
+    for username in spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP):
+        attacker.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        )
+
+    assert attacker.post(
+        "/auth/login",
+        json={"username": "spray-user-999", "password": WRONG_PASSWORD},
+    ).status_code == 429
+
+    bystander = make_ip_client("198.51.100.10", 41001)
+
+    # Same usernames, different peer address: only normal 401s.
+    for username in spray_usernames(3):
+        assert bystander.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        ).status_code == 401
+
+    valid = bystander.post(
+        "/auth/login",
+        json={
+            "username": seeded_users["admin"]["username"],
+            "password": seeded_users["password"],
+        },
+    )
+
+    assert valid.status_code == 200
+    assert valid.json()["access_token"]
+
+
+def test_n3_aggregate_lockout_expires_after_window(
+    seeded_users,
+    stub_password_check,
+    frozen_clock,
+):
+    client = make_ip_client()
+
+    for username in spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP):
+        client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        )
+
+    assert client.post(
+        "/auth/login",
+        json={"username": "spray-user-999", "password": WRONG_PASSWORD},
+    ).status_code == 429
+
+    frozen_clock.advance(auth.LOGIN_WINDOW_SECONDS + 1)
+
+    # Expiry must reset the window, not permanently ban the address.
+    assert client.post(
+        "/auth/login",
+        json={"username": "spray-user-999", "password": WRONG_PASSWORD},
+    ).status_code == 401
+
+    for username in spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP)[1:]:
+        assert client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        ).status_code == 401
+
+    assert client.post(
+        "/auth/login",
+        json={"username": "spray-user-777", "password": WRONG_PASSWORD},
+    ).status_code == 429
+
+
+def test_n3_per_ip_username_limit_and_success_unchanged(
+    seeded_users,
+    stub_password_check,
+):
+    client = make_ip_client()
+    username = seeded_users["member"]["username"]
+
+    # A successful login still resets the (IP, username) budget.
+    for _ in range(auth.MAX_FAILED_LOGINS - 1):
+        assert client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        ).status_code == 401
+
+    success = client.post(
+        "/auth/login",
+        json={"username": username, "password": seeded_users["password"]},
+    )
+    assert success.status_code == 200
+    assert success.json()["role"] == "member"
+
+    # The per-(IP, username) limit still trips at exactly five failures,
+    # with only nine aggregate IP failures recorded (4 + 5), well below 20.
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+        ).status_code == 401
+
+    blocked = client.post(
+        "/auth/login",
+        json={"username": username, "password": WRONG_PASSWORD},
+    )
+
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
+
+
+def test_n3_bootstrap_rejects_short_password_without_creating_user(monkeypatch):
+    clear_auth_rows()
+    short_password = "Only-Fourteen!"  # 14 characters
+    assert len(short_password) == N3_MIN_BOOTSTRAP_PASSWORD_LENGTH - 1
+
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_USERNAME", "bootstrap-admin")
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_PASSWORD", short_password)
+
+    with pytest.raises(RuntimeError) as error:
+        auth.ensure_bootstrap_admin()
+
+    message = str(error.value)
+
+    assert "BOOTSTRAP_ADMIN_PASSWORD" in message
+    assert str(N3_MIN_BOOTSTRAP_PASSWORD_LENGTH) in message
+    assert short_password not in message
+    assert database.count_users() == 0
+    assert database.get_user_by_username("bootstrap-admin") is None
+
+
+def test_n3_application_startup_fails_on_short_bootstrap_password(monkeypatch):
+    clear_auth_rows()
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_USERNAME", "bootstrap-admin")
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_PASSWORD", "short-admin-pw")
+
+    with pytest.raises(RuntimeError, match="BOOTSTRAP_ADMIN_PASSWORD"):
+        with TestClient(main_module.app):
+            pass
+
+    assert database.count_users() == 0
+
+
+def test_n3_bootstrap_accepts_minimum_length_password(monkeypatch):
+    clear_auth_rows()
+    password = "correct-horse-1"  # exactly the agreed minimum
+    assert len(password) == N3_MIN_BOOTSTRAP_PASSWORD_LENGTH
+
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_USERNAME", "bootstrap-admin")
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_PASSWORD", password)
+
+    auth.ensure_bootstrap_admin()
+
+    created = database.get_user_by_username("bootstrap-admin")
+    assert created is not None
+    assert created["role"] == "admin"
+    assert password not in created["password_hash"]
+
+
+def test_n3_forwarded_headers_cannot_bypass_ip_lockout(
+    seeded_users,
+    stub_password_check,
+    audit_log,
+):
+    client = make_ip_client()
+
+    for index, username in enumerate(
+        spray_usernames(N3_MAX_FAILED_LOGINS_PER_IP)
+    ):
+        response = client.post(
+            "/auth/login",
+            json={"username": username, "password": WRONG_PASSWORD},
+            headers={"X-Forwarded-For": f"203.0.113.{index}"},
+        )
+        assert response.status_code == 401, username
+
+    blocked = client.post(
+        "/auth/login",
+        json={"username": "spray-user-999", "password": WRONG_PASSWORD},
+        headers={
+            "X-Forwarded-For": "203.0.113.200, 198.51.100.1",
+            "X-Real-IP": "203.0.113.200",
+        },
+    )
+
+    assert blocked.status_code == 429
+
+    # The peer address, not attacker-supplied headers, drives the limit and
+    # the audit trail.
+    for payload in audit_events(audit_log, "auth.login.rate_limited"):
+        assert payload["client"] == TEST_CLIENT_IP
+    assert "203.0.113.200" not in audit_log.text
+
+
+def test_n3_login_never_leaks_secrets(seeded_users, audit_log):
+    client = make_ip_client()
+    password = seeded_users["password"]
+
+    rejected = client.post(
+        "/auth/login",
+        json={"username": "spray-user-001", "password": password},
+    )
+    assert rejected.status_code == 401
+
+    issued = client.post(
+        "/auth/login",
+        json={
+            "username": seeded_users["admin"]["username"],
+            "password": password,
+        },
+    )
+    assert issued.status_code == 200
+    token = issued.json()["access_token"]
+
+    assert password not in json.dumps(rejected.json())
+    assert password not in json.dumps(issued.json())
+    assert auth.hash_token(token) not in json.dumps(issued.json())
+    assert audit_events(audit_log)
+    assert password not in audit_log.text
+    assert token not in audit_log.text
