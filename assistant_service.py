@@ -9,6 +9,7 @@ from app.models import (
     CardCreate,
     CardStatus,
     CommentCreate,
+    _has_meaningful_text,
 )
 from llm import chat_completion
 
@@ -155,16 +156,12 @@ PROPOSE_ADD_COMMENT_TOOL = {
                     "type": "integer",
                     "description": "ID of an existing card.",
                 },
-                "author": {
-                    "type": "string",
-                    "description": "Comment author name.",
-                },
                 "text": {
                     "type": "string",
                     "description": "Comment text.",
                 },
             },
-            "required": ["card_id", "author", "text"],
+            "required": ["card_id", "text"],
             "additionalProperties": False,
         },
     },
@@ -198,13 +195,41 @@ class AddCommentProposal(BaseModel):
     text: str
 
 
+# Arabic letter variants that users commonly type instead of the Persian forms,
+# plus the separators that must never affect matching: the Persian half-space
+# (ZWNJ) and the zero-width space behave as word boundaries. Applied only to
+# search comparisons, never to stored or returned card text.
+_PERSIAN_SEARCH_VARIANTS = str.maketrans(
+    {
+        "ك": "ک",
+        "ي": "ی",
+        "\u200c": " ",
+        "\u200b": " ",
+    }
+)
+
+
+def _normalize_for_search(text: str) -> str:
+    """Fold letter variants and separators for matching only.
+
+    A half-space counts as an ordinary space, so "می‌روم" and "می روم" match
+    each other in either direction. Runs of whitespace then collapse, which
+    makes repeated or padded separators equivalent. Matching stays substring
+    based: spaces are never removed, so an unrelated run of letters cannot
+    match across a word boundary.
+    """
+
+    folded = text.translate(_PERSIAN_SEARCH_VARIANTS).casefold()
+    return " ".join(folded.split())
+
+
 def search_cards_tool(
     query: str,
     cards: list[dict],
 ) -> list[dict]:
     """Search existing cards without changing them."""
 
-    query = query.strip().casefold()
+    query = _normalize_for_search(query)
 
     if not query:
         return cards
@@ -212,8 +237,8 @@ def search_cards_tool(
     return [
         card
         for card in cards
-        if query in card["title"].casefold()
-        or query in card.get("description", "").casefold()
+        if query in _normalize_for_search(card["title"])
+        or query in _normalize_for_search(card.get("description", ""))
     ]
 
 
@@ -248,7 +273,7 @@ def _build_create_card_proposal(arguments: dict) -> dict:
         arguments["description"] = ""
 
     assignee = arguments.get("assignee")
-    if isinstance(assignee, str) and not assignee.strip():
+    if isinstance(assignee, str) and not _has_meaningful_text(assignee):
         arguments.pop("assignee", None)
 
     card = CardCreate.model_validate(arguments)
@@ -300,6 +325,7 @@ def _build_move_card_proposal(
 def _build_add_comment_proposal(
     arguments: dict,
     cards_by_id: dict[int, dict],
+    author: str | None,
 ) -> dict:
     card_id = arguments.get("card_id")
 
@@ -309,14 +335,16 @@ def _build_add_comment_proposal(
     if card_id not in cards_by_id:
         raise ValueError(f"Card {card_id} not found")
 
+    if not isinstance(author, str) or not author.strip():
+        raise ValueError("An authenticated author is required")
+
     comment = CommentCreate.model_validate({
-        "author": arguments.get("author"),
         "text": arguments.get("text"),
     })
 
     return AddCommentProposal(
         card_id=card_id,
-        author=comment.author,
+        author=author,
         text=comment.text,
     ).model_dump(mode="json")
 
@@ -325,6 +353,7 @@ def _build_proposal(
     tool_name: str,
     arguments: dict,
     cards_by_id: dict[int, dict],
+    author: str | None,
 ) -> dict:
     if tool_name == "propose_create_card":
         return _build_create_card_proposal(arguments)
@@ -333,7 +362,7 @@ def _build_proposal(
         return _build_move_card_proposal(arguments, cards_by_id)
 
     if tool_name == "propose_add_comment":
-        return _build_add_comment_proposal(arguments, cards_by_id)
+        return _build_add_comment_proposal(arguments, cards_by_id, author)
 
     raise ValueError("Unknown tool")
 
@@ -341,8 +370,12 @@ def _build_proposal(
 def answer_board_request(
     question: str,
     cards: list[dict],
+    author: str | None = None,
 ) -> tuple[str, dict | None]:
-    """Answer a board request and return an optional write proposal."""
+    """Answer a board request and return an optional write proposal.
+
+    ``author`` is the authenticated username used for comment proposals.
+    """
 
     if not question.strip():
         raise ValueError("Question cannot be empty")
@@ -417,6 +450,7 @@ def answer_board_request(
                             tool_name,
                             arguments,
                             cards_by_id,
+                            author,
                         )
                         result = {
                             "proposal": proposal,

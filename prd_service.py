@@ -2,7 +2,14 @@
 import json
 from pathlib import Path
 
-from importer import extract_pdf_sections, extract_pdf_sections_ocr
+from importer import (
+    MAX_EXTRACTED_TEXT_CHARS,
+    MAX_OCR_PDF_PAGES,
+    MAX_PDF_PAGES,
+    PdfLimitError,
+    extract_pdf_sections,
+    extract_pdf_sections_ocr,
+)
 from llm import structured_completion
 from schemas import Breakdown
 from embeddings import similar_cards
@@ -25,12 +32,28 @@ def generate_prd_breakdown(
 
     # Step 1: Extract PDF text
     if use_ocr:
-        sections = extract_pdf_sections_ocr(pdf_path)
+        sections = extract_pdf_sections_ocr(
+            pdf_path,
+            max_pages=MAX_OCR_PDF_PAGES,
+            max_chars=MAX_EXTRACTED_TEXT_CHARS,
+        )
     else:
-        sections = extract_pdf_sections(pdf_path)
+        sections = extract_pdf_sections(
+            pdf_path,
+            max_pages=MAX_PDF_PAGES,
+            max_chars=MAX_EXTRACTED_TEXT_CHARS,
+        )
 
     if not sections:
         raise ValueError("No readable sections found in PDF")
+
+    # Defense in depth for callers that supply their own extractor.
+    extracted_chars = sum(len(section["text"]) for section in sections)
+    if extracted_chars > MAX_EXTRACTED_TEXT_CHARS:
+        raise PdfLimitError(
+            "PDF text exceeds the "
+            f"{MAX_EXTRACTED_TEXT_CHARS:,}-character limit."
+        )
 
     # Step 2: Prepare PRD text with page references
     prd_text = "\n\n".join(

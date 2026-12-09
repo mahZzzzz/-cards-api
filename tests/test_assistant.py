@@ -1,4 +1,5 @@
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,13 @@ import app.main as main_module
 
 
 client = TestClient(main_module.app)
+
+
+@pytest.fixture(autouse=True)
+def authenticate_admin(admin_token):
+    client.headers["Authorization"] = f"Bearer {admin_token}"
+    yield
+    client.headers.pop("Authorization", None)
 
 
 def make_tool_call(
@@ -417,7 +425,10 @@ def test_assistant_proposes_card_move_without_writing(monkeypatch):
     assert current["status"] == "spec"
 
 
-def test_assistant_proposes_comment_without_writing(monkeypatch):
+def test_assistant_proposes_comment_without_writing(
+    monkeypatch,
+    seeded_users,
+):
     card = client.post(
         "/cards",
         json={"title": "Comment card"},
@@ -437,10 +448,41 @@ def test_assistant_proposes_comment_without_writing(monkeypatch):
     assert response.json()["proposal"] == {
         "action": "add_comment",
         "card_id": card["id"],
-        "author": "Sam",
+        "author": seeded_users["admin"]["username"],
         "text": "Looks good.",
     }
     assert tool_result["proposal"]["text"] == "Looks good."
+
+    comments = client.get(f"/cards/{card['id']}/comments").json()
+    assert comments == []
+
+
+def test_assistant_comment_proposal_uses_authenticated_author(
+    monkeypatch,
+    seeded_users,
+):
+    card = client.post(
+        "/cards",
+        json={"title": "Spoofed proposal"},
+    ).json()
+
+    response, tool_result = run_single_proposal(
+        monkeypatch,
+        "propose_add_comment",
+        {
+            "card_id": card["id"],
+            "author": "Victim User",
+            "text": "Spoofed proposal",
+        },
+    )
+
+    assert response.status_code == 200
+
+    expected_author = seeded_users["admin"]["username"]
+    proposal = response.json()["proposal"]
+
+    assert proposal["author"] == expected_author
+    assert tool_result["proposal"]["author"] == expected_author
 
     comments = client.get(f"/cards/{card['id']}/comments").json()
     assert comments == []
@@ -595,6 +637,71 @@ def test_llm_failure_returns_503_without_writes(monkeypatch):
     assert client.get("/cards").json() == before
 
 
+def test_assistant_model_failure_is_logged_once_without_details(
+    monkeypatch,
+    seeded_users,
+    caplog,
+):
+    """N-2: assistant 503 is audited once and never leaks internals."""
+
+    caplog.set_level(logging.DEBUG, logger="cards.security")
+
+    secret = "sk-assistant-n2-do-not-disclose"
+    user_message = "Private board idea that must never be logged"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(
+            "All configured models failed:\n"
+            f"model-a: 401 invalid_api_key={secret} for {user_message}"
+        )
+
+    monkeypatch.setattr(assistant_service, "chat_completion", fail)
+
+    before = client.get("/cards").json()
+    response = client.post(
+        "/assistant/chat",
+        json={"message": user_message},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": (
+            "The assistant is temporarily unavailable. "
+            "Please try again."
+        )
+    }
+
+    body = response.text
+    assert secret not in body
+    assert user_message not in body
+    assert "invalid_api_key" not in body
+    assert "Traceback" not in body
+
+    events = [
+        record.security
+        for record in caplog.records
+        if getattr(record, "security", None) is not None
+        and record.security["event"] == "ai.assistant.unavailable"
+    ]
+    assert len(events) == 1
+
+    event = events[0]
+    assert event["outcome"] == "failure"
+    assert event["status"] == 503
+    assert event["route"] == "/assistant/chat"
+    assert event["method"] == "POST"
+    assert event["actor_id"] == seeded_users["admin"]["id"]
+
+    text = caplog.text
+    assert secret not in text
+    assert user_message not in text
+    assert "All configured models failed" not in text
+    assert "invalid_api_key" not in text
+    assert "Traceback" not in text
+
+    assert client.get("/cards").json() == before
+
+
 def test_llm_chat_completion_falls_back_to_next_model(monkeypatch):
     import llm
 
@@ -631,6 +738,52 @@ def test_llm_chat_completion_falls_back_to_next_model(monkeypatch):
 
     assert attempted_models == ["first-model", "second-model"]
     assert response.choices == []
+
+
+def test_llm_does_not_log_raw_provider_exception_text(monkeypatch, caplog):
+    """N-2: llm.py log records must not carry provider error strings."""
+
+    import llm
+
+    secret = "sk-provider-n2-do-not-log"
+    echoed_document = "Users must be able to log in."
+
+    class FakeCompletions:
+        def create(self, model, messages, **kwargs):
+            raise RuntimeError(
+                f"401 invalid_api_key={secret} "
+                f"while processing {echoed_document}"
+            )
+
+    class FakeChat:
+        def __init__(self):
+            self.completions = FakeCompletions()
+
+    class FakeGroq:
+        def __init__(self, **kwargs):
+            self.chat = FakeChat()
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "Groq", FakeGroq)
+    monkeypatch.setattr(
+        llm,
+        "get_models",
+        lambda: ["first-model", "second-model"],
+    )
+
+    caplog.set_level(logging.DEBUG, logger="llm")
+
+    with pytest.raises(RuntimeError):
+        llm.chat_completion(
+            messages=[
+                {"role": "user", "content": echoed_document},
+            ]
+        )
+
+    text = caplog.text
+    assert secret not in text
+    assert echoed_document not in text
+    assert "invalid_api_key" not in text
 
 
 def test_endpoint_falls_back_when_primary_model_fails(monkeypatch):
@@ -754,3 +907,37 @@ def test_tool_limit_exhaustion_returns_no_proposal(monkeypatch):
 
     # No proposal may be confirmed, so the board must be untouched.
     assert client.get("/cards").json() == before
+
+
+def test_assistant_message_at_limit_is_accepted_and_preserved(monkeypatch):
+    message = "?" * 4000
+
+    def fake_chat_completion(messages, **kwargs):
+        assert messages[-1] == {"role": "user", "content": message}
+        return fake_response(content="ok")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fake_chat_completion,
+    )
+
+    response = client.post("/assistant/chat", json={"message": message})
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "ok"
+
+
+def test_assistant_message_over_limit_is_rejected_before_llm(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("LLM must not be called for an oversized message")
+
+    monkeypatch.setattr(
+        assistant_service,
+        "chat_completion",
+        fail,
+    )
+
+    response = client.post("/assistant/chat", json={"message": "?" * 4001})
+
+    assert response.status_code == 422
