@@ -6,7 +6,8 @@ before changing it.
 
 It also holds the offline PRD-breakdown evaluation infrastructure described
 under "PRD breakdown evaluation (Phase 2A)" at the end of this file. Neither
-tool calls Groq, downloads a model, installs a package or uses the network.
+offline tool calls Groq, downloads a model, installs a package or uses the
+network; the PRD runner reaches a provider only with explicit `--live`.
 
 ## Status
 
@@ -252,10 +253,14 @@ and unreviewed. They are a labelling and scoring aid, not a benchmark result.
 ## Files
 
 - `evals/prd_cases.jsonl` — 18 synthetic PRD cases (12 English, 6 Persian).
-- `evals/prd_eval.py` — offline JSONL loader, structural validator and CLI.
+- `evals/prd_eval.py` — offline JSONL loader, validator, mocked runner and CLI.
 - `evals/prd_scoring.py` — deterministic scorer; no model, database or network.
+- `prd_prompt.py` — pure production prompt builder shared with `prd_service.py`.
 - `tests/test_prd_eval_dataset.py` — dataset shape and page-reference checks.
 - `tests/test_prd_scoring.py` — scorer contract tests with hand-written drafts.
+- `tests/test_prd_runner.py` — mocked runner and CLI safety tests.
+- `tests/test_prd_prompt.py` — golden check that the production prompt did not
+  change (`tests/fixtures/prd_prompt_golden.json`).
 
 Production `prd_service.py`, `schemas.py`, the prompt, the API, the frontend and
 the database were not changed.
@@ -473,6 +478,51 @@ Optional flags:
 - `--dataset PATH` — use another validated JSONL case file.
 - `--output PATH` — also write the score JSON to a file.
 
+### Mocked evaluation runner
+
+The runner reuses the exact production prompt through
+`prd_prompt.build_prd_messages` (also used by `prd_service.py`) and scores each
+output with `evals.prd_scoring.score_case`. It is offline by default: the
+default model is the deterministic mock, and no model or API call occurs.
+
+```bash
+python -m evals.prd_eval --run
+```
+
+Bounded options:
+
+- `--dataset PATH` — validated JSONL case file.
+- `--case-id ID` — run one case; repeat to select several.
+- `--limit N` — at most 100 selected cases.
+- `--repeats N` — 1–5 runs per case.
+- `--retries N` — 0–5 retries for exceptions or invalid schema output.
+- `--model ID` — explicit model id (mock default: `mock/deterministic`).
+- `--output-dir PATH` — directory for `results.json`; defaults to
+  `evals/results/prd-<mode>-<timestamp>/`.
+
+Example mocked run:
+
+```bash
+python -m evals.prd_eval --run \
+  --case-id PRD-EN-01 \
+  --repeats 2 \
+  --output-dir evals/results/prd-mock-local
+```
+
+`results.json` records the dataset SHA-256, selected case ids, repeats, retries,
+model id, per-case prompt hash, candidate, attempt count, error type and score,
+plus aggregate metrics. API keys and exception messages are never written.
+
+A real provider call requires all of `--run --live --model <id>` and a
+`GROQ_API_KEY` in the environment. **Do not run `--live` without separate
+approval.** The runner does not start the API or write `cards.db`.
+
+Run the PRD runner tests (all model responses are local mocks):
+
+```bash
+python -m pytest tests/test_prd_runner.py tests/test_prd_prompt.py -q
+```
+
 Run the full suite from the repository root:
 
 ```bash
@@ -481,7 +531,8 @@ python -m pytest -q
 
 ## Limitations
 
-- **No model result exists.** This phase adds cases, a scorer and tests only.
+- **No model result exists.** This phase adds cases, a scorer, a mocked runner
+  and tests only. Mock output is a plumbing check, not a quality measurement.
   Do not quote a score unless a candidate JSON was produced and scored in a
   separate, documented run.
 - **Labels are synthetic and unreviewed.** They were written for category and

@@ -1,12 +1,17 @@
-"""Offline loader and validator for the synthetic PRD evaluation cases.
+"""Offline loader, validator and evaluation runner for the PRD cases.
 
 This module never calls Groq, loads a model, reads the application database or
-touches the network. It validates ``evals/prd_cases.jsonl`` and can score a
-candidate ``Breakdown`` JSON file that was produced separately.
+touches the network unless ``--live`` is passed explicitly. It validates
+``evals/prd_cases.jsonl``, scores a saved ``Breakdown`` JSON file, and can run
+a bounded mock evaluation that reuses the production prompt and scorer.
 
 Run from the repository root:
 
     python -m evals.prd_eval
+
+Run the mocked evaluation:
+
+    python -m evals.prd_eval --run
 
 or score one saved candidate:
 
@@ -18,8 +23,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import platform
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -30,10 +38,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-from evals.prd_scoring import normalize_text, score_case  # noqa: E402
+from evals.prd_scoring import (  # noqa: E402
+    normalize_text,
+    score_case,
+    summarize_scores,
+    validate_breakdown,
+)
+from prd_prompt import build_prd_messages  # noqa: E402
 
 
 DEFAULT_DATASET = ROOT / "evals" / "prd_cases.jsonl"
+RESULTS_DIR = ROOT / "evals" / "results"
+MOCK_MODEL_ID = "mock/deterministic"
+MAX_CASES = 100
+MAX_REPEATS = 5
+MAX_RETRIES = 5
+MAX_MODEL_ID_LENGTH = 200
 
 LANGUAGES = {"en", "fa"}
 CATEGORIES = {
@@ -426,11 +446,368 @@ def summarize_cases(cases: list[dict]) -> dict:
     }
 
 
+def select_cases(
+    cases: list[dict],
+    case_ids: list[str] | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Return a bounded case selection, preserving explicit id order."""
+
+    if limit is not None and (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or limit < 1
+        or limit > MAX_CASES
+    ):
+        raise ValueError(
+            f"limit must be an integer between 1 and {MAX_CASES}"
+        )
+
+    if case_ids:
+        by_id = {case["id"]: case for case in cases}
+        unknown = [case_id for case_id in case_ids if case_id not in by_id]
+
+        if unknown:
+            raise ValueError(
+                "unknown case id(s): " + ", ".join(unknown)
+            )
+
+        selected = []
+        seen = set()
+
+        for case_id in case_ids:
+            if case_id not in seen:
+                selected.append(by_id[case_id])
+                seen.add(case_id)
+    else:
+        selected = list(cases)
+
+    if limit is not None:
+        selected = selected[:limit]
+
+    return selected
+
+
+def case_sections(case: dict) -> list[dict]:
+    """Convert one evaluation case to the production section shape."""
+
+    return [
+        {
+            "page": page["page"],
+            "heading": page.get("heading", ""),
+            "text": page["text"],
+        }
+        for page in case["pages"]
+    ]
+
+
+def build_case_messages(case: dict) -> list[dict]:
+    """Build the exact production prompt for one evaluation case."""
+
+    return build_prd_messages(case_sections(case))
+
+
+def messages_sha256(messages: list[dict]) -> str:
+    """Hash a prompt so results can be compared without storing it."""
+
+    serialized = json.dumps(
+        messages,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _keywords(requirement: dict) -> str:
+    terms = []
+
+    for group in requirement.get("keyword_groups", []):
+        if group:
+            terms.append(str(group[0]))
+
+    return ", ".join(dict.fromkeys(terms))
+
+
+def mock_completion(case: dict) -> dict:
+    """Return a deterministic candidate derived from the labelled case.
+
+    This is a mock model response, not a generated result. It exists so the
+    runner can be exercised offline and reproducibly.
+    """
+
+    cards = []
+
+    for requirement in case.get("requirements", []):
+        if not requirement.get("must_have", True):
+            continue
+
+        summary = str(requirement.get("summary", "")).strip()
+        summary = summary or str(requirement.get("id", "Requirement"))
+        pages = requirement.get("pages") or [
+            case["pages"][0]["page"]
+        ]
+        page = pages[0]
+        evidence = _keywords(requirement) or summary
+
+        cards.append({
+            "title": summary[:100],
+            "goal": f"Deliver the requirement: {summary}",
+            "acceptance_criteria": [
+                f"Implementation covers {evidence} and is verified."
+            ],
+            "dependencies": [],
+            "prd_section": f"Page {page}",
+            "possible_duplicate": False,
+        })
+
+    ambiguities = []
+
+    for ambiguity in case.get("expected_ambiguities", []):
+        topic = str(ambiguity.get("topic", "")).strip()
+        topic = topic or str(ambiguity.get("id", "Ambiguity"))
+        evidence = _keywords(ambiguity)
+        ambiguities.append(
+            f"{topic}: {evidence}" if evidence else topic
+        )
+
+    return {"cards": cards, "ambiguities": ambiguities}
+
+
+def make_mock_completer():
+    """Return the offline, deterministic model stand-in."""
+
+    def complete(*, messages: list[dict], case: dict):
+        return mock_completion(case)
+
+    return complete
+
+
+def make_live_completer(model_id: str):
+    """Return a completer that calls production ``llm`` for one model."""
+
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError("model_id must be a non-empty string")
+
+    if len(model_id) > MAX_MODEL_ID_LENGTH:
+        raise ValueError(
+            f"model_id must be at most {MAX_MODEL_ID_LENGTH} characters"
+        )
+
+    def complete(*, messages: list[dict], case: dict):
+        import llm
+        from schemas import Breakdown
+
+        previous = os.environ.get("GROQ_MODELS")
+        os.environ["GROQ_MODELS"] = model_id
+
+        try:
+            return llm.structured_completion(
+                messages=messages,
+                response_model=Breakdown,
+                max_retries=0,
+                temperature=0,
+                max_completion_tokens=8192,
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("GROQ_MODELS", None)
+            else:
+                os.environ["GROQ_MODELS"] = previous
+
+    return complete
+
+
+def _as_candidate(output) -> dict | None:
+    if isinstance(output, dict):
+        return output
+
+    dump = getattr(output, "model_dump", None)
+
+    if callable(dump):
+        return dump()
+
+    return None
+
+
+def _run_case(
+    case: dict,
+    complete,
+    messages: list[dict],
+    retries: int,
+    repeat: int,
+    prompt_hash: str,
+) -> dict:
+    attempts = 0
+    candidate = None
+    error_type = None
+
+    for _ in range(retries + 1):
+        attempts += 1
+
+        try:
+            output = complete(messages=messages, case=case)
+        except Exception as error:
+            candidate = None
+            error_type = type(error).__name__ or "Exception"
+            continue
+
+        candidate = _as_candidate(output)
+
+        if validate_breakdown(candidate)["valid"]:
+            error_type = None
+            break
+
+        error_type = "InvalidSchema"
+
+    return {
+        "case_id": case["id"],
+        "language": case["language"],
+        "category": case["category"],
+        "repeat": repeat,
+        "attempts": attempts,
+        "prompt_sha256": prompt_hash,
+        "candidate": candidate,
+        "error_type": error_type,
+        "score": score_case(case, candidate),
+    }
+
+
+def _validate_run_options(
+    model_id: str,
+    repeats: int,
+    retries: int,
+    mode: str,
+    cases: list[dict],
+) -> None:
+    if mode not in {"mock", "live"}:
+        raise ValueError("mode must be 'mock' or 'live'")
+
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError("model_id must be a non-empty string")
+
+    if len(model_id) > MAX_MODEL_ID_LENGTH:
+        raise ValueError(
+            f"model_id must be at most {MAX_MODEL_ID_LENGTH} characters"
+        )
+
+    if (
+        not isinstance(repeats, int)
+        or isinstance(repeats, bool)
+        or repeats < 1
+        or repeats > MAX_REPEATS
+    ):
+        raise ValueError(
+            f"repeats must be an integer between 1 and {MAX_REPEATS}"
+        )
+
+    if (
+        not isinstance(retries, int)
+        or isinstance(retries, bool)
+        or retries < 0
+        or retries > MAX_RETRIES
+    ):
+        raise ValueError(
+            f"retries must be an integer between 0 and {MAX_RETRIES}"
+        )
+
+    if not cases:
+        raise ValueError("at least one case is required")
+
+
+def run_evaluation(
+    cases: list[dict],
+    model_id: str,
+    completer=None,
+    repeats: int = 1,
+    retries: int = 0,
+    dataset_path: str | Path = DEFAULT_DATASET,
+    mode: str = "mock",
+    generated_at: str | None = None,
+) -> dict:
+    """Run selected cases against one model and aggregate the scores.
+
+    ``completer`` is injected so tests never touch the network. When omitted,
+    the deterministic mock completer is used.
+    """
+
+    _validate_run_options(model_id, repeats, retries, mode, cases)
+    complete = completer or make_mock_completer()
+
+    if generated_at is None:
+        generated_at = datetime.now(timezone.utc).isoformat(
+            timespec="seconds"
+        )
+
+    records = []
+
+    for case in cases:
+        messages = build_case_messages(case)
+        prompt_hash = messages_sha256(messages)
+
+        for repeat in range(1, repeats + 1):
+            records.append(
+                _run_case(
+                    case,
+                    complete,
+                    messages,
+                    retries,
+                    repeat,
+                    prompt_hash,
+                )
+            )
+
+    return {
+        "evaluation": "prd-breakdown",
+        "mode": mode,
+        "label_status": LABEL_STATUS,
+        "generated_at": generated_at,
+        "metadata": {
+            "dataset_path": str(dataset_path),
+            "dataset_sha256": dataset_sha256(dataset_path),
+            "model_id": model_id,
+            "python_version": platform.python_version(),
+            "prompt_source": "prd_prompt.build_prd_messages",
+        },
+        "config": {
+            "case_ids": [case["id"] for case in cases],
+            "cases": len(cases),
+            "repeats": repeats,
+            "retries": retries,
+            "temperature": 0,
+            "max_completion_tokens": 8192,
+        },
+        "results": records,
+        "aggregate": summarize_scores(
+            [record["score"] for record in records]
+        ),
+    }
+
+
+def write_results(result: dict, output_dir: str | Path) -> Path:
+    """Write the reproducible JSON result file and return its path."""
+
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "results.json"
+    path.write_text(
+        json.dumps(
+            result,
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Validate the synthetic PRD cases and optionally score a saved "
-            "Breakdown JSON file. No model call and no network access."
+            "Validate the synthetic PRD cases, optionally score a saved "
+            "Breakdown JSON file, or run the mocked PRD evaluation. The "
+            "runner is offline unless --live is passed explicitly."
         )
     )
     parser.add_argument(
@@ -456,12 +833,161 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=None,
         help="Optional path for the JSON score output",
     )
+    parser.add_argument(
+        "--run",
+        action="store_true",
+        help="Run the evaluation runner (mock model by default)",
+    )
+    parser.add_argument(
+        "--case-id",
+        action="append",
+        default=None,
+        dest="case_ids",
+        help="Run only this case id; repeat to select several",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help=f"Run at most N selected cases (1-{MAX_CASES})",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help=f"Repeat each case N times (1-{MAX_REPEATS})",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        help=f"Retry failed or invalid outputs N times (0-{MAX_RETRIES})",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help=(
+            "Explicit model id for the run "
+            f"(mock default: {MOCK_MODEL_ID})"
+        ),
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Directory for results.json",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Call the configured model provider (requires --model)",
+    )
 
     return parser.parse_args(argv)
 
 
+def _runner_arguments_present(arguments: argparse.Namespace) -> bool:
+    return any((
+        arguments.live,
+        arguments.model is not None,
+        arguments.output_dir is not None,
+        arguments.case_ids is not None,
+        arguments.limit is not None,
+        arguments.repeats != 1,
+        arguments.retries != 0,
+    ))
+
+
+def _run(arguments: argparse.Namespace, cases: list[dict]) -> int:
+    if arguments.live and not arguments.model:
+        print(
+            "--live requires an explicit --model id",
+            file=sys.stderr,
+        )
+        return 2
+
+    if arguments.live and not os.environ.get("GROQ_API_KEY"):
+        print(
+            "--live requires GROQ_API_KEY to be set in the environment",
+            file=sys.stderr,
+        )
+        return 2
+
+    model_id = arguments.model or MOCK_MODEL_ID
+    mode = "live" if arguments.live else "mock"
+
+    try:
+        selected = select_cases(
+            cases,
+            case_ids=arguments.case_ids,
+            limit=arguments.limit,
+        )
+        _validate_run_options(
+            model_id,
+            arguments.repeats,
+            arguments.retries,
+            mode,
+            selected,
+        )
+    except ValueError as error:
+        print(f"Invalid runner options: {error}", file=sys.stderr)
+        return 2
+
+    completer = (
+        make_live_completer(model_id)
+        if mode == "live"
+        else make_mock_completer()
+    )
+
+    try:
+        result = run_evaluation(
+            selected,
+            model_id,
+            completer=completer,
+            repeats=arguments.repeats,
+            retries=arguments.retries,
+            dataset_path=arguments.dataset,
+            mode=mode,
+        )
+        output_dir = arguments.output_dir or (
+            RESULTS_DIR
+            / (
+                f"prd-{mode}-"
+                + datetime.now(timezone.utc).strftime(
+                    "%Y%m%dT%H%M%S%fZ"
+                )
+            )
+        )
+        path = write_results(result, output_dir)
+    except (OSError, ValueError) as error:
+        print(f"Evaluation failed: {error}", file=sys.stderr)
+        return 1
+
+    print(f"Mode: {mode}")
+    print(f"Model: {model_id}")
+    print(f"Selected cases: {len(selected)}")
+    print(f"Runs: {len(result['results'])}")
+    print(f"Aggregate: {result['aggregate']}")
+    print(f"JSON results: {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = _parse_args(argv)
+
+    if not arguments.run and _runner_arguments_present(arguments):
+        print(
+            "Runner options require --run",
+            file=sys.stderr,
+        )
+        return 2
+
+    if arguments.run and arguments.score_case is not None:
+        print(
+            "--run cannot be combined with --score-case",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         cases = load_cases(arguments.dataset)
@@ -474,6 +1000,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Cases: {summary['cases']}")
     print(f"Languages: {summary['languages']}")
     print(f"Categories: {summary['categories']}")
+
+    if arguments.run:
+        return _run(arguments, cases)
 
     if arguments.score_case is None:
         return 0
