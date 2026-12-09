@@ -29,3 +29,6 @@ sample_prds/
 
 # Local SQLite database
 cards.db
+
+# Evaluation raw outputs (reports may be committed separately)
+evals/results/raw/
