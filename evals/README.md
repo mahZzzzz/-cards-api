@@ -4,6 +4,10 @@ This directory holds the measurement infrastructure for the instructor's
 second recommendation: evaluate the existing duplicate-detection feature
 before changing it.
 
+It also holds the offline PRD-breakdown evaluation infrastructure described
+under "PRD breakdown evaluation (Phase 2A)" at the end of this file. Neither
+tool calls Groq, downloads a model, installs a package or uses the network.
+
 ## Status
 
 - **One local preliminary run has been completed** for conditions A, B and C.
@@ -236,3 +240,268 @@ python -m pytest tests/test_duplicate_scoring.py tests/test_duplicate_dataset.py
 - **Phase 1B scope.** No similarity score is displayed in the UI, no production
   threshold or prompt changed, and no CRUD, PRD, authentication, security, or
   architecture file was modified.
+
+---
+
+# PRD breakdown evaluation (Phase 2A)
+
+Status: **evaluation infrastructure only. No model was run against this
+dataset, and no model result is reported here.** The 18 cases are synthetic
+and unreviewed. They are a labelling and scoring aid, not a benchmark result.
+
+## Files
+
+- `evals/prd_cases.jsonl` — 18 synthetic PRD cases (12 English, 6 Persian).
+- `evals/prd_eval.py` — offline JSONL loader, structural validator and CLI.
+- `evals/prd_scoring.py` — deterministic scorer; no model, database or network.
+- `tests/test_prd_eval_dataset.py` — dataset shape and page-reference checks.
+- `tests/test_prd_scoring.py` — scorer contract tests with hand-written drafts.
+
+Production `prd_service.py`, `schemas.py`, the prompt, the API, the frontend and
+the database were not changed.
+
+## Dataset composition
+
+| Category | English | Persian | Total |
+|---|---:|---:|---:|
+| `single_requirement` | 5 | 3 | 8 |
+| `multi_requirement` | 4 | 1 | 5 |
+| `ambiguous` | 2 | 1 | 3 |
+| `boundary` | 1 | 1 | 2 |
+| **Total** | **12** | **6** | **18** |
+
+Every case has one or more pages, a labelled requirement list, an inclusive
+card-count range, and—for ambiguous cases—expected ambiguity topics. The
+English and Persian cases both cover explicit requirements, multi-requirement
+pages, vague claims and numeric limits.
+
+Each JSONL record uses this shape:
+
+```json
+{
+  "id": "PRD-EN-01",
+  "language": "en",
+  "category": "single_requirement",
+  "pages": [
+    {"page": 1, "heading": "1. Account Recovery", "text": "..."}
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "summary": "Request a password reset link that expires",
+      "must_have": true,
+      "pages": [1],
+      "keyword_groups": [
+        ["password reset", "reset password"],
+        ["email", "link"],
+        ["expire", "30 minutes"]
+      ]
+    }
+  ],
+  "card_count": {"min": 1, "max": 2},
+  "expected_ambiguities": [],
+  "notes": "Single explicit recovery requirement with a time limit.",
+  "synthetic": true,
+  "label_status": "synthetic-unreviewed"
+}
+```
+
+## Labelling guidance
+
+Label the **requirement**, not the model's wording. For each case, decide what
+the PRD actually asks for and record it independently of any generated draft.
+
+### Requirements
+
+- One requirement entry for one independently useful outcome.
+- `summary` is a short human-readable statement, not a keyword list.
+- `must_have` is `true` when a correct breakdown must cover the requirement.
+  Use `false` when the PRD is too vague or contradictory to turn into a card
+  without clarification.
+- `pages` lists every page that supports the requirement. Page numbers are
+  1-based and must exist in the case.
+- `keyword_groups` is the lexical matching aid. Each group is an OR-list of
+  synonyms; **every group** must match before the requirement counts as
+  covered. Use distinctive terms, not generic words such as "the" or "user".
+- At least one term in every keyword group must appear on at least one of the
+  requirement's pages. The validator enforces this so page references cannot
+  silently drift.
+
+### Page references
+
+- A card must cite an explicit page, for example `Page 2`, `[Page 2]` or
+  `صفحه ۲`.
+- A section number such as `Section 2.1` is **not** a page citation for this
+  scorer.
+- The expected page is the page recorded on the matched requirement. A card
+  that cites a different page is attributed incorrectly even when the prose
+  also mentions the right topic.
+
+### Card-count ranges
+
+- `min` and `max` are inclusive. They describe the number of draft cards a
+  correct breakdown may produce, not a target for every model.
+- Single-requirement cases usually allow 1–2 cards because a clean split into
+  implementation and validation work is acceptable.
+- Ambiguous cases may allow 0 cards because flagging the ambiguity can be the
+  correct outcome.
+- Do not widen a range after seeing a model's output. Change it only when the
+  PRD genuinely supports a different decomposition, and record why.
+
+### Ambiguities
+
+`expected_ambiguities` is a list of topics that a correct breakdown should
+flag for an `ambiguous` case. Each entry has:
+
+- `id` — stable identifier such as `A1`.
+- `topic` — short human label.
+- `keyword_groups` — the same all-groups-must-match rule used for requirements,
+  applied to the concatenated `ambiguities` list.
+
+An ambiguity is covered when the draft names the problem (for example, a
+missing latency budget or a conflict between 30 and 90 days). A draft that
+silently invents a threshold does not cover the ambiguity.
+
+### Categories
+
+- `single_requirement` — one clear user-visible outcome on one or more pages.
+- `multi_requirement` — several independently testable outcomes, usually on
+  the same page.
+- `ambiguous` — a vague, unmeasurable or contradictory requirement. The right
+  answer may be zero cards plus an explicit ambiguity.
+- `boundary` — an exact numeric, character or permission boundary where the
+  off-by-one case matters.
+
+### Review procedure
+
+Before treating any score as evidence:
+
+1. Two reviewers read the case without looking at model output.
+2. Both write the requirements, pages, card range and ambiguities they expect.
+3. Resolve disagreements on the PRD text alone.
+4. Replace `"label_status": "synthetic-unreviewed"` with a reviewed status and
+   record reviewers and date.
+5. Keep the original labels in version control so changes remain auditable.
+
+The `keyword_groups` are deliberately lexical. A reviewed paraphrase that the
+groups miss is a dataset bug; fix the groups and re-run the dataset tests.
+
+## Scorer
+
+`evals/prd_scoring.py` is pure standard-library Python except for importing the
+production Pydantic `Breakdown` model read-only for schema validation. It does
+not call a model. Public functions:
+
+- `normalize_text(value)` — case-folds Latin text, maps Persian/Arabic-Indic
+  digits to ASCII, folds Arabic yeh/kaf to Persian forms and removes ZWNJ.
+- `extract_page_numbers(prd_section)`
+- `validate_breakdown(candidate)`
+- `match_requirements(case, cards)`
+- `score_testability(cards)`
+- `score_page_attribution(case, cards)`
+- `score_card_count(case, cards)`
+- `score_ambiguities(case, ambiguities)`
+- `score_case(case, candidate)`
+- `summarize_scores(results)`
+
+### Dimensions
+
+1. **Schema validity** — the candidate is validated against the production
+   `schemas.Breakdown` model. Pydantic errors are reported with their field
+   path. If the candidate is invalid, the other dimensions are scored as an
+   empty breakdown rather than partially repaired.
+2. **Requirement coverage** — only `must_have: true` requirements are in the
+   denominator. A requirement is covered when some card's title, goal and
+   acceptance criteria contain a match for every keyword group. Coverage is
+   `covered / required`, or `None` when there are no required requirements.
+3. **Testability heuristics** — for each card, three binary checks are averaged:
+   at least one non-empty criterion, every criterion contains an action/modal
+   marker or a measurable term, and no criterion uses only vague language.
+   A vague word paired with a measurable bound (for example "fast ... under 2
+   seconds") is not penalised.
+4. **Page attribution** — each card's `prd_section` must contain a page marker,
+   the page must exist in the case, and it must be one of the pages of the
+   requirements matched by that card. If no requirement matches, any existing
+   case page is accepted. Accuracy is `valid cards / cards`.
+
+Two additional dimensions are reported for dataset completeness:
+
+- **Card count** — whether the draft count is inside the labelled inclusive
+  range.
+- **Ambiguity coverage** — whether expected ambiguity topics appear in the
+  `ambiguities` list. It is `None` for cases with no expected ambiguities.
+
+`score_case` returns every dimension plus the case id, language and category.
+`summarize_scores` averages only defined values and never turns `None` into
+zero.
+
+## Reproduction
+
+The dataset validator and the CLI need no model, API key, package installation
+or network connection:
+
+```bash
+python -m evals.prd_eval
+```
+
+Expected summary:
+
+```text
+Cases: 18
+Languages: {'en': 12, 'fa': 6}
+Categories: {'ambiguous': 3, 'boundary': 2, 'multi_requirement': 5, 'single_requirement': 8}
+```
+
+Run the PRD tests only:
+
+```bash
+python -m pytest tests/test_prd_eval_dataset.py tests/test_prd_scoring.py -q
+```
+
+To score a draft that was produced elsewhere, save the `Breakdown` JSON and
+pass it explicitly. The scorer never generates the draft itself:
+
+```bash
+python -m evals.prd_eval \
+  --score-case PRD-EN-01 \
+  --candidate path/to/breakdown.json \
+  --output path/to/score.json
+```
+
+Optional flags:
+
+- `--dataset PATH` — use another validated JSONL case file.
+- `--output PATH` — also write the score JSON to a file.
+
+Run the full suite from the repository root:
+
+```bash
+python -m pytest -q
+```
+
+## Limitations
+
+- **No model result exists.** This phase adds cases, a scorer and tests only.
+  Do not quote a score unless a candidate JSON was produced and scored in a
+  separate, documented run.
+- **Labels are synthetic and unreviewed.** They were written for category and
+  language coverage, not sampled from real PRDs. Every record carries
+  `"synthetic": true` and `"label_status": "synthetic-unreviewed"`.
+- **Requirement coverage is lexical.** It misses valid paraphrases that avoid
+  the keyword groups and can match incidental words. The groups are a stable
+  test fixture, not a semantic judge.
+- **Testability is a heuristic.** It rewards action markers and measurable
+  terms; it cannot prove that a criterion is meaningful, complete or correctly
+  scoped.
+- **Page attribution requires explicit page markers.** `Section 2.1`,
+  headings and bare section numbers are not treated as pages. This is
+  deliberate: the production prompt asks for a page or section, but this
+  scorer measures page attribution only.
+- **The sample is small.** Eighteen cases, with five multi-requirement and
+  three ambiguous cases, cannot support a general quality claim. Ranges and
+  keyword groups should be reviewed before the dataset is used for a decision.
+- **The scorer imports the production schema.** That keeps schema validity
+  aligned with the API, but a future production schema change will require
+  re-running these tests and possibly relabelling cases.
+- **No production behaviour changed.** The PRD prompt, `prd_service.py`, the
+  API schema, duplicate detection, security and architecture are untouched.
