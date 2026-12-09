@@ -246,9 +246,10 @@ python -m pytest tests/test_duplicate_scoring.py tests/test_duplicate_dataset.py
 
 # PRD breakdown evaluation (Phase 2A)
 
-Status: **evaluation infrastructure only. No model was run against this
-dataset, and no model result is reported here.** The 18 cases are synthetic
-and unreviewed. They are a labelling and scoring aid, not a benchmark result.
+Status: **evaluation infrastructure plus two saved baseline pilot runs.** Each
+pilot covers only two of the 18 synthetic cases, and no experimental prompt run
+has been performed. The labels remain synthetic and unreviewed. Treat the saved
+pilot as a prompt-hash and plumbing check, not a benchmark.
 
 ## Files
 
@@ -261,6 +262,10 @@ and unreviewed. They are a labelling and scoring aid, not a benchmark result.
 - `tests/test_prd_runner.py` — mocked runner and CLI safety tests.
 - `tests/test_prd_prompt.py` — golden check that the production prompt did not
   change (`tests/fixtures/prd_prompt_golden.json`).
+- `tests/test_prd_prompt_variants.py` — deterministic BEFORE/AFTER checks for
+  the baseline and experimental prompts and identical runner settings.
+- `evals/results/prd_baseline_pilot_report.md` — short report built from the
+  two saved baseline result files (two cases per model).
 
 Production `prd_service.py`, `schemas.py`, the prompt, the API, the frontend and
 the database were not changed.
@@ -513,14 +518,78 @@ python -m evals.prd_eval --run \
 model id, per-case prompt hash, candidate, attempt count, error type and score,
 plus aggregate metrics. API keys and exception messages are never written.
 
+### Prompt variants (BEFORE/AFTER experiment)
+
+Select the prompt under test explicitly with
+`--prompt-variant {baseline,experimental}`. The flag defaults to `baseline`, so
+normal runner use still exercises the unchanged production prompt.
+
+- `baseline` uses `prd_prompt.build_prd_messages` unchanged.
+- `experimental` starts from that exact prompt and replaces only the instruction
+  `Keep cards small and independently testable.` with a stronger instruction
+  about creating a separate card for each independently testable requirement.
+  No other instruction, model id, case, scorer, repeat, retry, temperature or
+  token limit changes.
+
+Run matching mock BEFORE/AFTER jobs:
+
+```bash
+python -m evals.prd_eval --run \
+  --case-id PRD-EN-01 \
+  --prompt-variant baseline \
+  --output-dir evals/results/prd-baseline-mock
+
+python -m evals.prd_eval --run \
+  --case-id PRD-EN-01 \
+  --prompt-variant experimental \
+  --output-dir evals/results/prd-experimental-mock
+```
+
+The result JSON records `config.prompt_variant` and `metadata.prompt_source`.
+`results[].prompt_sha256` changes only when the selected prompt changes.
+
+The saved baseline pilot is summarised in
+`evals/results/prd_baseline_pilot_report.md`. **Each model covered only
+`PRD-EN-01` and `PRD-EN-02`, with one repeat per case.** No experimental result
+exists, so that report is not a BEFORE/AFTER result.
+
+Bounded live experimental pilot (requires separate approval and
+`GROQ_API_KEY`):
+
+```bash
+python -m evals.prd_eval --run --live \
+  --model openai/gpt-oss-20b \
+  --case-id PRD-EN-01 \
+  --case-id PRD-EN-02 \
+  --repeats 1 \
+  --retries 0 \
+  --prompt-variant experimental \
+  --output-dir evals/results/prd_20b_experimental_pilot
+```
+
+Re-run the baseline for the same bounded selection only if a fresh comparison
+is needed:
+
+```bash
+python -m evals.prd_eval --run --live \
+  --model openai/gpt-oss-20b \
+  --case-id PRD-EN-01 \
+  --case-id PRD-EN-02 \
+  --repeats 1 \
+  --retries 0 \
+  --prompt-variant baseline \
+  --output-dir evals/results/prd_20b_baseline_recheck
+```
+
 A real provider call requires all of `--run --live --model <id>` and a
 `GROQ_API_KEY` in the environment. **Do not run `--live` without separate
 approval.** The runner does not start the API or write `cards.db`.
 
-Run the PRD runner tests (all model responses are local mocks):
+Run the PRD runner and prompt-variant tests (all model responses are local
+mocks):
 
 ```bash
-python -m pytest tests/test_prd_runner.py tests/test_prd_prompt.py -q
+python -m pytest tests/test_prd_runner.py tests/test_prd_prompt.py tests/test_prd_prompt_variants.py -q
 ```
 
 Run the full suite from the repository root:
@@ -531,10 +600,10 @@ python -m pytest -q
 
 ## Limitations
 
-- **No model result exists.** This phase adds cases, a scorer, a mocked runner
-  and tests only. Mock output is a plumbing check, not a quality measurement.
-  Do not quote a score unless a candidate JSON was produced and scored in a
-  separate, documented run.
+- **The saved pilot is not a benchmark.** It covers two English
+  `single_requirement` cases per model with one repeat, and no experimental run
+  exists. Mock output is a plumbing check, not a quality measurement. Do not
+  quote a score as a general quality claim.
 - **Labels are synthetic and unreviewed.** They were written for category and
   language coverage, not sampled from real PRDs. Every record carries
   `"synthetic": true` and `"label_status": "synthetic-unreviewed"`.

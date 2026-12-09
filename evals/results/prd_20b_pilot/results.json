@@ -1,0 +1,335 @@
+{
+  "evaluation": "prd-breakdown",
+  "mode": "live",
+  "label_status": "synthetic-unreviewed",
+  "generated_at": "2026-12-09T18:46:36+00:00",
+  "metadata": {
+    "dataset_path": "C:\\Users\\Asus\\Desktop\\cards-api\\evals\\prd_cases.jsonl",
+    "dataset_sha256": "823e503f1dfbb91e1e275162337c9001712c2cb11d66fecf43392ab861f82179",
+    "model_id": "openai/gpt-oss-20b",
+    "python_version": "3.12.0",
+    "prompt_source": "prd_prompt.build_prd_messages"
+  },
+  "config": {
+    "case_ids": [
+      "PRD-EN-01",
+      "PRD-EN-02"
+    ],
+    "cases": 2,
+    "repeats": 1,
+    "retries": 0,
+    "temperature": 0,
+    "max_completion_tokens": 8192
+  },
+  "results": [
+    {
+      "case_id": "PRD-EN-01",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "ac4d6a1f55ac5095a86a32183f8ad29acc54087aa5fa45814fe02ba618787fb2",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Generate password reset token with 30‑minute expiry",
+            "goal": "Create a unique token for password reset and store it with a 30‑minute expiration",
+            "acceptance_criteria": [
+              "Token is unique per request",
+              "Token is stored with an expiration timestamp 30 minutes after creation",
+              "Token is associated with the requesting user"
+            ],
+            "dependencies": [],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Implement password reset request API endpoint",
+            "goal": "Provide an endpoint for users to request a password reset email",
+            "acceptance_criteria": [
+              "Endpoint accepts a valid email address",
+              "Endpoint triggers token generation and email sending",
+              "Endpoint returns a success response without revealing whether the email exists"
+            ],
+            "dependencies": [
+              "Generate password reset token with 30‑minute expiry"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Send password reset email",
+            "goal": "Deliver an email containing the password reset link to the user",
+            "acceptance_criteria": [
+              "Email is sent to the address provided in the request",
+              "Email contains a link with the generated token as a query parameter",
+              "Email content follows the defined template"
+            ],
+            "dependencies": [
+              "Generate password reset token with 30‑minute expiry"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Validate reset link expiration",
+            "goal": "Ensure that a password reset link is only usable within 30 minutes of creation",
+            "acceptance_criteria": [
+              "When the link is accessed, the token is checked against its expiration timestamp",
+              "If the token is expired, the request is rejected with an appropriate error message",
+              "If the token is valid, the user is allowed to proceed with password reset"
+            ],
+            "dependencies": [
+              "Generate password reset token with 30‑minute expiry"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": []
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-01",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 4,
+          "min": 1,
+          "max": 2,
+          "in_range": false
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                3
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 4,
+          "average_score": 0.9445,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 0.7778,
+              "criteria_count": 3,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 2,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 3,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 4,
+          "attributed": 4,
+          "valid": 4,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    },
+    {
+      "case_id": "PRD-EN-02",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "871d987c19697af2ea6e53a4dfc23b180155ff45136a69e648519633d6826bcb",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement attachment upload with size limit",
+            "goal": "Allow members to upload attachments up to 10 MB and reject larger files",
+            "acceptance_criteria": [
+              "Upload endpoint accepts files of size ≤10 MB",
+              "Upload of a file larger than 10 MB is rejected",
+              "Response includes an error message indicating the size limit exceeded"
+            ],
+            "dependencies": [],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Display error message for oversized attachments",
+            "goal": "Show a user‑friendly error when an attachment exceeds the 10 MB limit",
+            "acceptance_criteria": [
+              "When an upload fails due to size, an error message is displayed to the user",
+              "The error message does not expose internal system details"
+            ],
+            "dependencies": [
+              "Implement attachment upload with size limit"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": []
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-02",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                0,
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 0.8611,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.8333,
+              "criteria_count": 2,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 1.0,
+    "testability": 0.9028,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "card_count_in_range": 1,
+    "card_count_in_range_rate": 0.5
+  }
+}

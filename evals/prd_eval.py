@@ -55,6 +55,15 @@ MAX_REPEATS = 5
 MAX_RETRIES = 5
 MAX_MODEL_ID_LENGTH = 200
 
+PROMPT_VARIANTS = ("baseline", "experimental")
+DEFAULT_PROMPT_VARIANT = "baseline"
+BASELINE_SPLIT_INSTRUCTION = "Keep cards small and independently testable."
+EXPERIMENTAL_SPLIT_INSTRUCTION = (
+    "Create a separate card for each independently testable requirement; "
+    "split requirements that contain multiple independently testable "
+    "outcomes into separate cards."
+)
+
 LANGUAGES = {"en", "fa"}
 CATEGORIES = {
     "single_requirement",
@@ -501,10 +510,56 @@ def case_sections(case: dict) -> list[dict]:
     ]
 
 
-def build_case_messages(case: dict) -> list[dict]:
-    """Build the exact production prompt for one evaluation case."""
+def build_experimental_messages(sections: list[dict]) -> list[dict]:
+    """Return the production prompt with only the split instruction changed.
 
-    return build_prd_messages(case_sections(case))
+    The baseline messages come from the production helper. They are copied and
+    exactly one instruction is replaced, so the experiment cannot silently
+    change any other part of the prompt.
+    """
+
+    baseline = build_prd_messages(sections)
+    system = baseline[0]["content"]
+    occurrences = system.count(BASELINE_SPLIT_INSTRUCTION)
+
+    if occurrences != 1:
+        raise ValueError(
+            "baseline prompt must contain exactly one card-splitting "
+            f"instruction, found {occurrences}"
+        )
+
+    experimental = [
+        {"role": message["role"], "content": message["content"]}
+        for message in baseline
+    ]
+    experimental[0]["content"] = system.replace(
+        BASELINE_SPLIT_INSTRUCTION,
+        EXPERIMENTAL_SPLIT_INSTRUCTION,
+    )
+    return experimental
+
+
+PROMPT_BUILDERS = {
+    "baseline": build_prd_messages,
+    "experimental": build_experimental_messages,
+}
+
+
+def build_case_messages(
+    case: dict,
+    prompt_variant: str = DEFAULT_PROMPT_VARIANT,
+) -> list[dict]:
+    """Build the prompt for one evaluation case using the selected variant."""
+
+    try:
+        builder = PROMPT_BUILDERS[prompt_variant]
+    except KeyError as error:
+        raise ValueError(
+            "prompt_variant must be one of: "
+            + ", ".join(PROMPT_VARIANTS)
+        ) from error
+
+    return builder(case_sections(case))
 
 
 def messages_sha256(messages: list[dict]) -> str:
@@ -678,9 +733,16 @@ def _validate_run_options(
     retries: int,
     mode: str,
     cases: list[dict],
+    prompt_variant: str = DEFAULT_PROMPT_VARIANT,
 ) -> None:
     if mode not in {"mock", "live"}:
         raise ValueError("mode must be 'mock' or 'live'")
+
+    if prompt_variant not in PROMPT_VARIANTS:
+        raise ValueError(
+            "prompt_variant must be one of: "
+            + ", ".join(PROMPT_VARIANTS)
+        )
 
     if not isinstance(model_id, str) or not model_id.strip():
         raise ValueError("model_id must be a non-empty string")
@@ -723,14 +785,23 @@ def run_evaluation(
     dataset_path: str | Path = DEFAULT_DATASET,
     mode: str = "mock",
     generated_at: str | None = None,
+    prompt_variant: str = DEFAULT_PROMPT_VARIANT,
 ) -> dict:
     """Run selected cases against one model and aggregate the scores.
 
     ``completer`` is injected so tests never touch the network. When omitted,
-    the deterministic mock completer is used.
+    the deterministic mock completer is used. ``prompt_variant`` selects the
+    production baseline prompt or the experimental split instruction.
     """
 
-    _validate_run_options(model_id, repeats, retries, mode, cases)
+    _validate_run_options(
+        model_id,
+        repeats,
+        retries,
+        mode,
+        cases,
+        prompt_variant,
+    )
     complete = completer or make_mock_completer()
 
     if generated_at is None:
@@ -741,7 +812,7 @@ def run_evaluation(
     records = []
 
     for case in cases:
-        messages = build_case_messages(case)
+        messages = build_case_messages(case, prompt_variant)
         prompt_hash = messages_sha256(messages)
 
         for repeat in range(1, repeats + 1):
@@ -766,7 +837,11 @@ def run_evaluation(
             "dataset_sha256": dataset_sha256(dataset_path),
             "model_id": model_id,
             "python_version": platform.python_version(),
-            "prompt_source": "prd_prompt.build_prd_messages",
+            "prompt_source": (
+                "prd_prompt.build_prd_messages"
+                if prompt_variant == "baseline"
+                else "evals.prd_eval.build_experimental_messages"
+            ),
         },
         "config": {
             "case_ids": [case["id"] for case in cases],
@@ -775,6 +850,7 @@ def run_evaluation(
             "retries": retries,
             "temperature": 0,
             "max_completion_tokens": 8192,
+            "prompt_variant": prompt_variant,
         },
         "results": records,
         "aggregate": summarize_scores(
@@ -878,6 +954,15 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Directory for results.json",
     )
     parser.add_argument(
+        "--prompt-variant",
+        choices=PROMPT_VARIANTS,
+        default=DEFAULT_PROMPT_VARIANT,
+        help=(
+            "Prompt under test (default: baseline; the production prompt "
+            "is always baseline)"
+        ),
+    )
+    parser.add_argument(
         "--live",
         action="store_true",
         help="Call the configured model provider (requires --model)",
@@ -895,6 +980,7 @@ def _runner_arguments_present(arguments: argparse.Namespace) -> bool:
         arguments.limit is not None,
         arguments.repeats != 1,
         arguments.retries != 0,
+        arguments.prompt_variant != DEFAULT_PROMPT_VARIANT,
     ))
 
 
@@ -928,6 +1014,7 @@ def _run(arguments: argparse.Namespace, cases: list[dict]) -> int:
             arguments.retries,
             mode,
             selected,
+            arguments.prompt_variant,
         )
     except ValueError as error:
         print(f"Invalid runner options: {error}", file=sys.stderr)
@@ -948,6 +1035,7 @@ def _run(arguments: argparse.Namespace, cases: list[dict]) -> int:
             retries=arguments.retries,
             dataset_path=arguments.dataset,
             mode=mode,
+            prompt_variant=arguments.prompt_variant,
         )
         output_dir = arguments.output_dir or (
             RESULTS_DIR
@@ -964,6 +1052,7 @@ def _run(arguments: argparse.Namespace, cases: list[dict]) -> int:
         return 1
 
     print(f"Mode: {mode}")
+    print(f"Prompt variant: {arguments.prompt_variant}")
     print(f"Model: {model_id}")
     print(f"Selected cases: {len(selected)}")
     print(f"Runs: {len(result['results'])}")
