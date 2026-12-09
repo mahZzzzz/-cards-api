@@ -39,7 +39,7 @@ Forbidden transitions:
 
 An illegal transition returns HTTP `409` with `{"detail": "Illegal card status transition"}`. Submitting the card's current status is accepted and leaves the status unchanged.
 
-Backward moves, including `review` → `in_progress`, remain forbidden as implemented. A possible rework path is listed as an open decision and is not approved.
+Backward moves, including `review` → `in_progress`, remain forbidden; no rework path is approved (N-7 decision 3).
 
 ## API Endpoints
 
@@ -68,11 +68,11 @@ The assistant's **answers are read-only**. It may additionally return a proposed
 - Users are stored server-side; passwords are salted and hashed with scrypt.
 - Login returns an opaque bearer token. Only the token's hash is stored, and tokens expire after 8 hours.
 - Two roles exist: `admin` and `member`.
-- The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing.
+- The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing, and a bootstrap password shorter than 15 characters is rejected.
 - All card, comment, assistant, and PRD operations require a signed-in user.
 - `member` may list and read cards, create cards, update card fields including status and assignee, add and list comments, use the assistant, and use PRD preview.
 - `admin` may do everything a member may do, and is additionally the only role allowed to delete cards. A member's attempt to delete a card returns `403`.
-- There is currently no endpoint to create, list, edit, or delete users. Additional members are created by direct database seeding (the tests do this); see the open decisions section.
+- There is currently no endpoint to create, list, edit, or delete users. Additional members are created by an operator with direct database access (see Confirmed Product Decisions and the seeding procedure in `README.md`).
 
 ## Validation and Error Rules
 
@@ -123,7 +123,7 @@ Comment `author` sent in a request body is ignored. The stored author is always 
 - Sending `"assignee": null` removes the assignment.
 - Blank or whitespace-only assignees return `422`.
 - `assignee` is limited to 100 characters and is currently a free-text label, not a reference to a user account.
-- Cards have no separate owner or creator field. Any authenticated user may edit any card (see open decisions).
+- Cards have no separate owner or creator field. Any authenticated user may edit any card (N-7 decision 1).
 
 ## SQLite Persistence
 
@@ -201,16 +201,16 @@ This section describes how the running application behaves today. It is descript
 
 `200`, `201`, and `204` for success; `400` for a non-PDF or invalid PDF; `401` for missing or invalid authentication; `403` for insufficient role; `404` for a missing card; `409` for an illegal transition; `413` for oversized uploads or too many pages; `422` for invalid data; `429` for login lockout or exhausted AI quota; `503` for an unavailable assistant or OCR service.
 
-## Open Product Decisions — Instructor Confirmation Required
+## Confirmed Product Decisions (N-7)
 
-These items are unresolved. The recommendations below are proposals only; they are **not** approved requirements, and current behavior stays as described until the instructor decides.
+These six policies were reviewed against the implementation and confirmed as the project baseline. They are requirements, not proposals, and they describe behavior the running application already provides. They do not add endpoints, roles, ownership fields, or workflow transitions.
 
-1. **Card ownership versus assignee.** No card records its creator; `assignee` is a free-text label, and any signed-in user may edit any card. *Proposal:* keep `assignee` descriptive for now, or later require it to match a user account. Decide whether editing should be limited to a card's creator or assignee.
-2. **Member permissions.** The original requirements do not define roles. Currently members may change any card's fields and status; only deletion is admin-only. *Proposal:* keep this split and document it, unless members should be read-only or limited to cards assigned to them.
-3. **Review returning to In Progress.** The requirements forbid backward moves, and the implementation enforces that. *Proposal:* keep `review → in_progress` forbidden unless the instructor explicitly approves a rework path; that change would require code and tests.
-4. **User and member creation.** Members can only be added by seeding the database directly; there is no user-management API or UI. *Proposal:* add an admin-only user-creation endpoint and screen, or document manual seeding as the supported onboarding path.
-5. **Editing drafts before approval.** Selected PRD drafts are created immediately from generated text, with goal and criteria flattened into a truncated description. *Proposal:* allow editing a draft's title and description in the preview before creating it, without changing draft generation.
-6. **Assistant write proposals.** The original requirement describes the assistant as read-only, but the implementation offers proposals that write after confirmation. *Proposal:* treat "read-only answers plus explicitly confirmed proposals" as the intended behavior and record it in the requirements; otherwise proposal application would need to be removed.
+1. **Card ownership versus assignee.** `assignee` is a descriptive free-text label and does not reference a user account. Cards record no creator or owner, and any signed-in user may create, read, edit, move, assign, or comment on any card. Editing is board-wide by design; a per-card owner, per-card ACL, or creator-only restriction is not approved.
+2. **Member permissions.** A `member` may create, read, update, move, assign, and comment on any card, use the assistant, and use PRD preview. Only an `admin` may delete a card; a member's delete attempt returns `403`. Access is not limited by assignee or creator.
+3. **Backward status transitions.** Only `spec → ready → in_progress → review → done` is accepted, one stage at a time. Backward moves, including `review → in_progress`, skipped stages, and every move away from `done`, remain forbidden and return `409`. No rework transition is approved.
+4. **User onboarding.** The first admin is created at startup from `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD`; startup fails when no users exist and those variables are missing, and a password shorter than 15 characters is rejected. There is no registration endpoint and no user-management endpoint or screen. Additional members are created only by an operator with direct database access, using the seeding procedure documented in `README.md`. Public registration is not approved.
+5. **PRD preview and draft approval.** `/prd/preview` returns draft cards and saves nothing. The frontend lists each draft with a checkbox; the user selects drafts and confirms "Add selected", which sends one `POST /cards` per selected draft as an unassigned `spec` card. There is no editing of drafts before creation. The created description is assembled from the draft's goal, acceptance criteria, dependencies, and source section, then truncated to the 1000-character description limit. After creation, changes use `PATCH /cards/{card_id}` for title, description, status, or assignee, with the usual validation and transition rules.
+6. **Assistant write proposals.** `/assistant/chat` answers are read-only and never write to the database. The assistant may return at most one unsaved `create_card`, `move_card`, or `add_comment` proposal, validated server-side. The proposal is applied only after the user clicks Confirm in the frontend; Confirm calls the normal card or comment endpoint, so authentication, authorization, validation, and transition checks still apply. Cancel discards the proposal, and only one proposal may be pending at a time. Automatic or assistant-initiated writes are not approved.
 
 ## Acceptance Criteria
 
@@ -224,6 +224,8 @@ These items are unresolved. The recommendations below are proposals only; they a
 - [ ] Deleted card and comment IDs are not reused after restart.
 - [ ] The board assistant and PRD preview use the persisted board state.
 - [ ] Requests without a valid bearer token return `401`; members can manage cards and comments, and only admins can delete cards (`403` otherwise).
+- [ ] Card access is board-wide: `assignee` is a free-text label, no owner or creator is recorded, and any authenticated member may edit any card.
+- [ ] Only the bootstrap admin is created at startup; members are created by an operator, and no registration or user-management endpoint exists.
 - [ ] The assistant's answers are read-only; any proposed action is applied only after explicit user confirmation through the normal endpoints.
-- [ ] PRD preview saves no cards; only selected drafts are added, as `spec` cards.
+- [ ] PRD preview saves no cards; only selected drafts are added, as `spec` cards, and later edits use `PATCH`.
 - [ ] Comment authorship is taken from the authenticated user and cannot be set by the request body.

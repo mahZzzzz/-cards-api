@@ -4,10 +4,13 @@ Project: FastAPI + SQLite Cards Board with Board Assistant, PRD preview, and a
 vanilla-JS frontend.
 
 **Document status:** revised against the current tree after milestones M-1
-through M-12 and the instructor findings N-1 through N-4. Everything labelled
+through M-12, the instructor findings N-1 through N-4, and the N-7
+documentation alignment. The six product policies reviewed in N-7 are recorded
+as confirmed in `spec.md` and in §7 and §14 below. Everything labelled
 *Implemented* below exists in the code cited. Anything labelled *Proposed* is a
-recommendation and is **not** implemented. `spec.md` is the behaviour contract
-and was not changed by this review.
+recommendation and is **not** implemented. `spec.md` remains the behaviour
+contract; the N-7 alignment changed its decision record, not its behavioural
+rules.
 
 **Basis:** `app/main.py`, `app/auth.py`, `app/security_logging.py`,
 `app/models.py`, `database.py`, `importer.py`, `prd_service.py`,
@@ -34,9 +37,10 @@ structured security audit events, security headers, environment separation and
 CI dependency auditing are all implemented.
 
 The material residual risks are: authorization is role-only with no per-card
-ownership; transport is plain HTTP and SQLite is unencrypted on the local disk;
-the in-memory cache and ID counters assume a single API process; and audit
-events are emitted but not shipped, retained or alerted on.
+ownership (confirmed by N-7 decision 1); transport is plain HTTP and SQLite is
+unencrypted on the local disk; the in-memory cache and ID counters assume a
+single API process; and audit events are emitted but not shipped, retained or
+alerted on.
 
 ---
 
@@ -202,9 +206,14 @@ Every card, comment, PRD and assistant route requires authentication, except
 
 **Decision:** coarse role-based access control (RBAC) only. The board is
 single-tenant and shared, so `admin` versus `member` is the whole model.
-**Residual risk:** there is no per-card ownership, tenancy or per-card ACL, so
-any authenticated member can read, patch and comment on every card. This is a
-deliberate scope choice, not an oversight, but it must be stated in the review.
+Confirmed by N-7 decisions 1 and 2: card access is board-wide for members,
+`assignee` is descriptive, no per-card owner or ACL exists, and only `admin`
+may delete.
+**Residual risk (accepted):** there is no per-card ownership, tenancy or
+per-card ACL, so any authenticated member can read, patch and comment on every
+card. This is a confirmed product policy rather than an unresolved defect, but
+it remains a least-privilege and attribution limitation and must stay stated in
+the review.
 
 ---
 
@@ -373,7 +382,7 @@ because the suite is green.
 
 | ID and official category | Project-specific risk | Current mitigation | Status | Code / test evidence | Residual risk |
 |---|---|---|---|---|---|
-| **A01 Broken Access Control** | Single shared board: any authenticated member can read, patch and comment on every card; a missing dependency on a future route exposes writes | `get_current_user` on every data route, `require_admin` on `DELETE /cards/{id}`, comment author taken from the session (client `author` ignored), 401 evaluated before 403, header auth with no cookies | **Partial** | `app/auth.py:require_admin`, `app/main.py` route dependencies, `app/models.py:CommentCreate`; `tests/test_auth.py::test_member_cannot_delete_card`, `::test_invalid_token_takes_precedence_over_role_check`, `::test_comment_author_cannot_be_spoofed_by_member`, `tests/test_security_audit_log.py::test_authorization_denial_is_audited_once` | No card ownership, tenancy or per-card ACL (§7, ADR-P2); protection depends on each new route remembering its dependency; no per-resource test coverage |
+| **A01 Broken Access Control** | Single shared board: any authenticated member can read, patch and comment on every card; a missing dependency on a future route exposes writes | `get_current_user` on every data route, `require_admin` on `DELETE /cards/{id}`, comment author taken from the session (client `author` ignored), 401 evaluated before 403, header auth with no cookies | **Partial** | `app/auth.py:require_admin`, `app/main.py` route dependencies, `app/models.py:CommentCreate`; `tests/test_auth.py::test_member_cannot_delete_card`, `::test_invalid_token_takes_precedence_over_role_check`, `::test_comment_author_cannot_be_spoofed_by_member`, `tests/test_security_audit_log.py::test_authorization_denial_is_audited_once` | No card ownership, tenancy or per-card ACL (§7, ADR-P2; accepted by N-7 decision 1); protection depends on each new route remembering its dependency; no per-resource test coverage |
 | **A02 Security Misconfiguration** | Development defaults reaching production, exposed docs, over-wide CORS, undefined proxy trust | `get_environment` fails fast on unknown `APP_ENV`, `_docs_settings` removes Swagger/ReDoc/OpenAPI in production, `SECURITY_HEADERS` plus production CSP, explicit localhost CORS allow-list with `allow_credentials=False`, `.env`/`cards.db`/`sample_prds/` gitignored, CI `contents: read`, `pytest.ini` collection isolation | **Partial** | `app/main.py:get_environment`, `create_app`, `.gitignore`, `.github/workflows/tests.yml`, `pytest.ini`; `tests/test_security_headers.py`, `tests/test_repo_hygiene.py` | No TLS/HSTS; `APP_ENV` defaults to *development*; single-worker and `--reload` guidance is prose only; no trusted-proxy contract; no secret-scanning job |
 | **A03 Software Supply Chain Failures** | Transitive drift or typosquatting, a heavy unpinned-by-structure ML stack, runtime-downloaded model weights and an external Tesseract binary, mutable Action tags | Exact `==` pins in `requirements.txt` (including many transitive packages); separate `dependency-audit` CI job running `pip-audit`; parser and OCR cost caps | **Partial** | `requirements.txt`, `.github/workflows/tests.yml` (`dependency-audit` job), `embeddings.py`, `importer.py` | No hash-pinned lock file, SBOM or VEX; audit is not merge-gating and not scheduled; Actions pinned by major tag, not SHA; Hugging Face model revision and Tesseract binary are neither pinned nor verified; no runtime integrity monitoring |
 | **A04 Cryptographic Failures** | Credential and session exposure in transit and at rest; weak KDF; downgrade of stored hashes | `hash_password` scrypt with `SCRYPT_N` 2^17/r 8/p 1, 16-byte salt, 32-byte digest, explicit `SCRYPT_MAXMEM`; `verify_password` constant-time compare using stored parameters; `_parse_stored_hash` rejects malformed rows; `_password_hash_needs_rehash` upgrades without downgrading; opaque tokens with only `hash_token` digests stored; N-3 `MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH` = 15 | **Partial** | `app/auth.py`; `database.py` users/sessions; `tests/test_auth.py::test_new_hashes_use_hardened_parameters`, `::test_legacy_hash_still_verifies`, `::test_login_does_not_downgrade_stronger_hash`, `::test_login_stores_only_token_hash`, `::test_n3_bootstrap_rejects_short_password_without_creating_user` | Plain HTTP puts bearer tokens on the wire; SQLite is unencrypted; token lookup is an unsalted SHA-256 (acceptable for 256-bit random values but unrotated); the bootstrap policy checks length only — no composition, breach-list or rotation rule |
@@ -412,8 +421,10 @@ budget exhaustion no proposal is returned.
 
 ## 13. Residual risks (verified)
 
-1. **Role-only authorization.** No card ownership; any member can modify any
-   card. Highest-impact remaining design gap.
+1. **Role-only authorization (accepted, N-7 decision 1).** No card ownership;
+   any member can modify any card. This is a confirmed product policy, not an
+   unresolved implementation defect; the residual risk is lack of least
+   privilege and per-card attribution.
 2. **Plain HTTP and local SQLite.** Token and card data travel unencrypted;
    `cards.db` is unencrypted at rest. No TLS termination, no reverse-proxy
    configuration, no proxy-header trust model.
@@ -466,12 +477,24 @@ file).
 | AD-11 | PDF processing bounded by size, pages, characters and OCR timeout | Bounds parser cost; Tesseract still an external dependency |
 | AD-12 | Frontend kept as a separate static client using header auth | No CSRF surface; host must supply its own headers |
 
+**Confirmed product decisions (N-7).** These are approved baseline policies,
+not proposals, and each matches the running code cited.
+
+| ID | Confirmed policy | Where enforced |
+|---|---|---|
+| N7-1 | `assignee` is descriptive free text; cards record no creator or owner; editing is board-wide | `app/models.py:CardCreate`/`CardUpdate`, the `cards` schema in `database.initialize_database`, `app/main.py:update_card` |
+| N7-2 | `member` may create, read, update, move, assign, and comment; only `admin` deletes | `app/auth.py:get_current_user`/`require_admin`, route dependencies in `app/main.py` |
+| N7-3 | One-way workflow; backward and post-`done` transitions remain forbidden | `app/models.py:ALLOWED_TRANSITIONS`, `app/main.py:update_card`, `assistant_service.py:_build_move_card_proposal` |
+| N7-4 | Bootstrap admin from environment; members created only by an operator; no public registration | `app/auth.py:ensure_bootstrap_admin`, `database.create_user`, README onboarding procedure |
+| N7-5 | PRD preview saves nothing; drafts are selected and confirmed with "Add selected"; no pre-save editing; later edits use `PATCH` | `app/main.py:preview_prd`, `frontend/app.js` PRD handlers, `app/main.py:update_card` |
+| N7-6 | Assistant answers are read-only; proposals need explicit confirmation through normal authorized endpoints | `assistant_service.py:answer_board_request`, `app/main.py:assistant_chat`, `frontend/app.js:renderProposal`/`submitProposal` |
+
 **Proposed decisions** (recommendations only — not approved, not implemented).
 
 | ID | Proposal | Rationale |
 |---|---|---|
 | ADR-P1 | Document single-worker deployment explicitly, or move reads and ID allocation into SQLite | Removes §5 correctness cliff |
-| ADR-P2 | Add card ownership or workspace scoping | Closes the main authorization gap |
+| ADR-P2 | Add card ownership or workspace scoping | **Declined by N-7 decision 1**; revisit only with instructor approval |
 | ADR-P3 | Add TLS termination plus a documented trusted-proxy contract if the API leaves localhost | Protects tokens in transit; enables log/spoofing correctness |
 | ADR-P4 | Add token rotation or a shorter TTL with refresh | Limits leaked-token lifetime |
 | ADR-P5 | Log assistant exceptions with `logger.exception` and audit card/comment mutations | Closes the A09 and A10 gaps in §12 |
@@ -518,7 +541,8 @@ Starlette's generic response.
   require a migration path for cards, comments, counters, users, sessions,
   login attempts and AI usage. No migration script, dual-write path or
   versioned schema tooling exists in the repository today.
-- Per-card ownership or multi-tenant scoping.
+- Per-card ownership or multi-tenant scoping (declined by N-7 decision 1;
+  revisit only with instructor approval).
 - Token rotation, shorter TTLs, MFA, account lifecycle endpoints.
 - Log shipping, retention policy and alerting on `auth.*` and `authz.denied`.
 - Hash-pinned lock file, SBOM and scheduled dependency auditing.
@@ -529,8 +553,9 @@ Starlette's generic response.
 
 ## 17. Verification notes
 
-- This section is documentation-only: no application code, test, `spec.md`,
-  dependency or configuration file was modified while producing it.
+- Sections §1–§16 are analysis. The N-7 alignment updated `spec.md`,
+  `README.md`, and this file only; no application code, test, dependency, or
+  configuration file was modified.
 - Statements marked *Confirmed* were read in the cited files. Behaviour is
   exercised by `tests/test_auth.py`, `tests/test_security_audit_log.py`,
   `tests/test_security_headers.py`, `tests/test_ai_limits.py`,
@@ -550,3 +575,8 @@ Starlette's generic response.
   `app/auth.py`, `app/models.py`, `app/main.py`, `assistant_service.py` and
   `architecture.md` itself. Line ranges in §2 to §5 and §10 that predate those
   fixes should be read as approximate.
+- N-7 replaced `spec.md`'s open product decisions with six confirmed policies,
+  documented bootstrap and operator-managed member onboarding in `README.md`,
+  and recorded the policies in §7, §12 (A01), §13, §14, and §16. No endpoints,
+  roles, ownership fields, or workflow transitions were added. Because the
+  change is documentation-only, no test run is implied by it.
