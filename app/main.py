@@ -11,14 +11,13 @@ from app.auth import (
     router as auth_router,
 )
 from app.models import (
-    ALLOWED_TRANSITIONS,
     CardCreate,
     CardRead,
-    CardStatus,
     CardUpdate,
     CommentCreate,
     CommentRead,
 )
+from app.cards import service as card_service
 from fastapi.middleware.cors import CORSMiddleware
 
 import tempfile
@@ -234,17 +233,7 @@ async def create_card(
 ):
     global next_card_id
 
-    new_card = CardRead(
-        id=state.next_card_id,
-        title=card.title,
-        description=card.description,
-        status=CardStatus.SPEC,
-        assignee=card.assignee
-    )
-
-    database.create_card(new_card.model_dump(mode="json"))
-    cards[new_card.id] = new_card
-    state.next_card_id += 1
+    new_card = card_service.create_card(card)
     next_card_id = state.next_card_id
 
     return new_card
@@ -253,7 +242,7 @@ async def create_card(
 async def list_cards(
     _user: dict = Depends(get_current_user),
 ):
-    return list(cards.values())
+    return card_service.list_cards()
 
 
 
@@ -269,13 +258,13 @@ async def read_card(
     card_id: int,
     _user: dict = Depends(get_current_user),
 ):
-    if card_id not in cards:
+    try:
+        return card_service.get_card(card_id)
+    except card_service.CardNotFound:
         raise HTTPException(
             status_code=404,
             detail="Card not found"
-        )
-
-    return cards[card_id]
+        ) from None
 
 @app.delete(
     "/cards/{card_id}",
@@ -289,7 +278,9 @@ async def delete_card(
     request: Request,
     user: dict = Depends(require_admin),
 ):
-    if card_id not in cards:
+    try:
+        card_service.delete_card(card_id)
+    except card_service.CardNotFound:
         log_security_event(
             "card.delete.not_found",
             outcome="failure",
@@ -302,18 +293,7 @@ async def delete_card(
         raise HTTPException(
             status_code=404,
             detail="Card not found"
-        )
-
-    # Remove the card and its comments from SQLite first so a failed
-    # database write cannot leave the in-memory cache out of sync.
-    database.delete_card(card_id)
-
-    # Clean up comments associated with the deleted card
-    to_delete = [comment_id for comment_id, comment in comments.items() if comment.card_id == card_id]
-    for comment_id in to_delete:
-        del comments[comment_id]
-
-    del cards[card_id]
+        ) from None
 
     log_security_event(
         "card.deleted",
@@ -342,54 +322,28 @@ async def update_card(
     update: CardUpdate,
     _user: dict = Depends(get_current_user),
 ):
-    if card_id not in cards:
+    try:
+        return card_service.update_card(card_id, update)
+    except card_service.CardNotFound:
         raise HTTPException(
             status_code=404,
             detail="Card not found"
-        )
-
-    current_card = cards[card_id]
-
-    changes = update.model_dump(exclude_unset=True)
-
-    if "status" in changes:
-        new_status = changes["status"]
-
-        if new_status is None:
-            raise HTTPException(
-                status_code=422,
-                detail="Status cannot be null"
-            )
-
-        if new_status != current_card.status:
-            allowed = ALLOWED_TRANSITIONS[current_card.status]
-
-            if new_status not in allowed:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Illegal card status transition"
-                )
-
-    if "title" in changes and changes["title"] is None:
+        ) from None
+    except card_service.NullFieldError as error:
+        detail = {
+            "status": "Status cannot be null",
+            "title": "Title cannot be null",
+            "description": "Description cannot be null",
+        }[error.field]
         raise HTTPException(
             status_code=422,
-            detail="Title cannot be null"
-        )
-
-    if "description" in changes and changes["description"] is None:
+            detail=detail
+        ) from None
+    except card_service.IllegalTransition:
         raise HTTPException(
-            status_code=422,
-            detail="Description cannot be null"
-        )
-
-    updated_data = current_card.model_dump()
-    updated_data.update(changes)
-
-    updated_card = CardRead.model_validate(updated_data)
-    database.save_card(updated_card.model_dump(mode="json"))
-    cards[card_id] = updated_card
-
-    return updated_card
+            status_code=409,
+            detail="Illegal card status transition"
+        ) from None
 
 
 @app.post(
