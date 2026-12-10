@@ -5,7 +5,7 @@ second recommendation: evaluate the existing duplicate-detection feature
 before changing it.
 
 It also holds the offline PRD-breakdown evaluation infrastructure described
-under "PRD breakdown evaluation (Phase 2A)" at the end of this file. Neither
+under "PRD breakdown evaluation (Phase 2A + Phase 4)" at the end of this file. Neither
 offline tool calls Groq, downloads a model, installs a package or uses the
 network; the PRD runner reaches a provider only with explicit `--live`.
 
@@ -233,39 +233,67 @@ python -m pytest tests/test_duplicate_scoring.py tests/test_duplicate_dataset.py
 - **No Groq API call or package installation occurred.** The embedding model
   was loaded from the existing local cache with networking disabled; no weights
   were downloaded during the run.
-- **The report commit predates these uncommitted files.** The report records
-  branch `eval/duplicate-baseline` and commit `9eeacc3...`, but the Phase 1B
-  runner and tests are not committed (by constraint). The dataset hash pins
-  the data; the code is only reproducible from the working tree until a
-  separate commit is approved.
+- **The report commit predates the runner commit.** The report records branch
+  `eval/duplicate-baseline` and commit `9eeacc3...`; the Phase 1B runner and
+  tests were committed afterwards in `3e0c991`. The dataset hash pins the data,
+  and the code is reproducible from that later commit.
 - **Phase 1B scope.** No similarity score is displayed in the UI, no production
   threshold or prompt changed, and no CRUD, PRD, authentication, security, or
   architecture file was modified.
 
 ---
 
-# PRD breakdown evaluation (Phase 2A)
+# PRD breakdown evaluation (Phase 2A + Phase 4)
 
-Status: **evaluation infrastructure plus two saved baseline pilot runs.** Each
-pilot covers only two of the 18 synthetic cases, and no experimental prompt run
-has been performed. The labels remain synthetic and unreviewed. Treat the saved
-pilot as a prompt-hash and plumbing check, not a benchmark.
+Status: **evaluation infrastructure, six saved live runs and an offline
+re-score.** The scorer is at version `2.0`, two dimensions were added, and the
+saved candidates were re-scored into
+`evals/results/prd_rescore_20261210/`. The labels remain synthetic and
+unreviewed, the samples are small and each case was run once, so the numbers are
+preliminary evidence, not a benchmark.
 
 ## Files
 
 - `evals/prd_cases.jsonl` — 18 synthetic PRD cases (12 English, 6 Persian).
-- `evals/prd_eval.py` — offline JSONL loader, validator, mocked runner and CLI.
-- `evals/prd_scoring.py` — deterministic scorer; no model, database or network.
+- `evals/prd_eval.py` — offline JSONL loader, validator, mocked runner, run
+  comparison guard and CLI.
+- `evals/prd_scoring.py` — deterministic scorer (`SCORER_VERSION = "2.0"`); no
+  model, database or network.
+- `evals/prd_rescore.py` — offline re-scoring of saved runs and report builder.
 - `prd_prompt.py` — pure production prompt builder shared with `prd_service.py`.
 - `tests/test_prd_eval_dataset.py` — dataset shape and page-reference checks.
-- `tests/test_prd_scoring.py` — scorer contract tests with hand-written drafts.
+- `tests/test_prd_scoring.py` — scorer contract tests and lexical regression
+  tests (substring, numeric-boundary, paraphrase cases).
+- `tests/test_prd_scoring_metrics.py` — `language_fidelity` and `atomicity`.
 - `tests/test_prd_runner.py` — mocked runner and CLI safety tests.
 - `tests/test_prd_prompt.py` — golden check that the production prompt did not
   change (`tests/fixtures/prd_prompt_golden.json`).
 - `tests/test_prd_prompt_variants.py` — deterministic BEFORE/AFTER checks for
   the baseline and experimental prompts and identical runner settings.
+- `tests/test_prd_comparison.py` — `assert_comparable` contract tests.
+- `tests/test_prd_rescore.py` — re-scoring provenance and report tests.
 - `evals/results/prd_baseline_pilot_report.md` — short report built from the
-  two saved baseline result files (two cases per model).
+  two saved baseline pilot files (two cases per model).
+- `evals/results/prd_before_after_report.md` — the original two-case
+  BEFORE/AFTER write-up. Its numbers predate scorer `2.0`; use the re-scoring
+  report for current values.
+- `evals/results/prd_rescore_20261210/` — re-scored runs plus `report.md`.
+
+## Saved runs
+
+| Directory | Model | Prompt | Cases |
+|---|---|---|---|
+| `prd_20b_pilot` | `openai/gpt-oss-20b` | baseline | `PRD-EN-01`, `PRD-EN-02` |
+| `prd_20b_experimental_pilot` | `openai/gpt-oss-20b` | experimental | `PRD-EN-01`, `PRD-EN-02` |
+| `prd_120b_pilot` | `openai/gpt-oss-120b` | baseline | `PRD-EN-01`, `PRD-EN-02` |
+| `prd_120b_experimental_pilot` | `openai/gpt-oss-120b` | experimental | `PRD-EN-01`, `PRD-EN-02` |
+| `prd_20b_multireq_baseline` | `openai/gpt-oss-20b` | baseline | `PRD-FA-04`, `PRD-EN-06` |
+| `prd_20b_multireq_experimental` | `openai/gpt-oss-20b` | experimental | `PRD-FA-04`, `PRD-EN-06` |
+
+Each run has one repeat per case and `retries: 0`. The two oldest files
+(`prd_20b_pilot`, `prd_120b_pilot`) predate `config.prompt_variant`; they are
+baseline according to `metadata.prompt_source`. No 120B multi-requirement run
+exists, so 120B and 20B are not comparable on `PRD-FA-04` or `PRD-EN-06`.
 
 Production `prd_service.py`, `schemas.py`, the prompt, the API, the frontend and
 the database were not changed.
@@ -396,6 +424,14 @@ Before treating any score as evidence:
 The `keyword_groups` are deliberately lexical. A reviewed paraphrase that the
 groups miss is a dataset bug; fix the groups and re-run the dataset tests.
 
+One such revision has been applied (2026-12-10, still
+`synthetic-unreviewed`). `PRD-FA-04` gained Persian synonyms
+(`اطلاع‌رسانی`, `اختصاص`) and English translations for the notification
+requirements, and `PRD-EN-06` R3 gained `invalid credentials`,
+`failed authentication` and `disclose`. Every original term is still first in
+its group; no requirement, page reference, range or must-have flag changed. This
+is why coverage for those cases must be quoted from scorer `2.0` onward.
+
 ## Scorer
 
 `evals/prd_scoring.py` is pure standard-library Python except for importing the
@@ -411,8 +447,14 @@ not call a model. Public functions:
 - `score_page_attribution(case, cards)`
 - `score_card_count(case, cards)`
 - `score_ambiguities(case, ambiguities)`
+- `score_language_fidelity(case, cards)`
+- `score_atomicity(case, cards)`
 - `score_case(case, candidate)`
 - `summarize_scores(results)`
+
+`SCORER_VERSION` is `"2.0"`. It is written into every new `results.json` and
+every re-scored file, so two runs are never compared across versions without
+re-scoring the older one first.
 
 ### Dimensions
 
@@ -424,17 +466,33 @@ not call a model. Public functions:
    denominator. A requirement is covered when some card's title, goal and
    acceptance criteria contain a match for every keyword group. Coverage is
    `covered / required`, or `None` when there are no required requirements.
+   Matching is word-start based: `can` does not match `scan`, `رد` does not
+   match `بردارد`, and a numeric term must be a whole token, so `100` does not
+   match `1000`. Persian enclitics (`نظر` in `نظرات`) and English inflections in
+   keyword groups (`login` in `logins`) still match.
 3. **Testability heuristics** — for each card, three binary checks are averaged:
    at least one non-empty criterion, every criterion contains an action/modal
    marker or a measurable term, and no criterion uses only vague language.
    A vague word paired with a measurable bound (for example "fast ... under 2
-   seconds") is not penalised.
+   seconds") is not penalised. Latin markers accept a closed inflection set
+   (`reject` matches `rejected`) but not arbitrary continuations (`show` does
+   not match `showcase`).
 4. **Page attribution** — each card's `prd_section` must contain a page marker,
    the page must exist in the case, and it must be one of the pages of the
    requirements matched by that card. If no requirement matches, any existing
    case page is accepted. Accuracy is `valid cards / cards`.
+5. **Language fidelity** (new in `2.0`) — the share of characters written in
+   the script the case uses. A Persian PRD answered in English scores `0.0`
+   while its requirement coverage is judged on its own. The metric records the
+   output-language defect that a lexical match cannot see; it never changes
+   coverage. `None` when a card contains no letters.
+6. **Atomicity** (new in `2.0`) — a card that satisfies two or more required
+   requirements is reported as merged in `merged_cards`. The score is
+   `1 - merged cards / cards`, so `1.0` means one requirement per card. This is
+   the dimension that measures the split instruction without relying on the
+   card-count range.
 
-Two additional dimensions are reported for dataset completeness:
+Two further dimensions are reported for dataset completeness:
 
 - **Card count** — whether the draft count is inside the labelled inclusive
   range.
@@ -548,10 +606,27 @@ python -m evals.prd_eval --run \
 The result JSON records `config.prompt_variant` and `metadata.prompt_source`.
 `results[].prompt_sha256` changes only when the selected prompt changes.
 
-The saved baseline pilot is summarised in
-`evals/results/prd_baseline_pilot_report.md`. **Each model covered only
-`PRD-EN-01` and `PRD-EN-02`, with one repeat per case.** No experimental result
-exists, so that report is not a BEFORE/AFTER result.
+Both models now have a saved baseline and a saved experimental pilot on
+`PRD-EN-01` and `PRD-EN-02`, and `openai/gpt-oss-20b` has a saved
+baseline/experimental pair on the two multi-requirement cases. See "Saved runs"
+above for the inventory. The older two-case write-up in
+`evals/results/prd_before_after_report.md` predates scorer `2.0`; current
+numbers live in `evals/results/prd_rescore_20261210/report.md`.
+
+### Comparing two runs
+
+`evals.prd_eval.assert_comparable(first, second)` raises `ValueError` unless the
+two runs form a pair. A pair requires:
+
+- the **same case set** — exact membership of `config.case_ids`, compared as a
+  set, so a 2-case English pilot is never compared with a 2-case
+  multi-requirement run; and
+- the **same model id** — `metadata.model_id`, so baseline and experimental are
+  comparable while 20B and 120B are not.
+
+Case ids are the only valid comparability key. `metadata.dataset_sha256` hashes
+the whole 18-case file even when two cases ran, so a shared hash does not prove
+a shared selection.
 
 Bounded live experimental pilot (requires separate approval and
 `GROQ_API_KEY`):
@@ -585,11 +660,58 @@ A real provider call requires all of `--run --live --model <id>` and a
 `GROQ_API_KEY` in the environment. **Do not run `--live` without separate
 approval.** The runner does not start the API or write `cards.db`.
 
-Run the PRD runner and prompt-variant tests (all model responses are local
-mocks):
+### Re-scoring saved runs (offline)
+
+`evals/prd_rescore.py` re-scores already saved candidates with the current
+scorer and labels. It reads a `results.json`, never writes to the source file,
+never calls a model and writes a new directory:
 
 ```bash
-python -m pytest tests/test_prd_runner.py tests/test_prd_prompt.py tests/test_prd_prompt_variants.py -q
+python -m evals.prd_rescore \
+  --source evals/results/prd_20b_multireq_baseline \
+  --source evals/results/prd_20b_multireq_experimental \
+  --output-dir evals/results/prd_rescore_20261210
+```
+
+`--source` repeats for each run and accepts a run directory or a `results.json`.
+Each output `results.json` keeps the original candidate and scores under
+`results[].historical_score`, and records:
+
+- `mode: "rescore"` and `config` copied from the source;
+- `metadata.scorer_version` (`2.0`), `metadata.source_scorer_version` (the
+  version that produced the file, or `unversioned (pre-2.0)`);
+- `metadata.dataset_sha256` (current) and `metadata.source_dataset_sha256`;
+- `metadata.source_run`, `metadata.rescored_at` and
+  `metadata.revised_labels` with `label_revision_status`;
+- `historical_aggregate` beside the new `aggregate`.
+
+The directory also receives `report.md`, which separates the two effects:
+
+1. **Scoring effect** — the same candidates scored by the old and the revised
+   scorer. These differences come from the scorer and the label revision only;
+   they are not model improvements.
+2. **Prompt effect** — baseline versus experimental for one model on one case
+   set, under the revised scorer. Only here is a delta attributable to the
+   prompt.
+3. **Notable per-case results** — cases with any dimension below `1.0`, so an
+   aggregate cannot hide one bad case (for example a `0.0` language fidelity).
+
+The saved `prd_rescore_20261210` re-score is the reference for all current
+numbers. Scorer `2.0` changed results only for `PRD-FA-04` and `PRD-EN-06`
+coverage and for one substring testability false positive on 120B `PRD-EN-01`.
+
+Run the PRD tests (all model responses are local mocks):
+
+```bash
+python -m pytest \
+  tests/test_prd_eval_dataset.py \
+  tests/test_prd_scoring.py \
+  tests/test_prd_scoring_metrics.py \
+  tests/test_prd_runner.py \
+  tests/test_prd_prompt.py \
+  tests/test_prd_prompt_variants.py \
+  tests/test_prd_comparison.py \
+  tests/test_prd_rescore.py -q
 ```
 
 Run the full suite from the repository root:
@@ -600,16 +722,17 @@ python -m pytest -q
 
 ## Limitations
 
-- **The saved pilot is not a benchmark.** It covers two English
-  `single_requirement` cases per model with one repeat, and no experimental run
-  exists. Mock output is a plumbing check, not a quality measurement. Do not
-  quote a score as a general quality claim.
+- **The samples are pilots, not a benchmark.** Every saved run covers two cases
+  with one repeat per case. Mock output is a plumbing check, not a quality
+  measurement. Do not quote a score as a general quality claim.
 - **Labels are synthetic and unreviewed.** They were written for category and
   language coverage, not sampled from real PRDs. Every record carries
-  `"synthetic": true` and `"label_status": "synthetic-unreviewed"`.
+  `"synthetic": true` and `"label_status": "synthetic-unreviewed"`, including
+  after the 2026-12-10 synonym revision.
 - **Requirement coverage is lexical.** It misses valid paraphrases that avoid
   the keyword groups and can match incidental words. The groups are a stable
-  test fixture, not a semantic judge.
+  test fixture, not a semantic judge. The revision fixed the phrasing seen in
+  these pilots, not paraphrase in general.
 - **Testability is a heuristic.** It rewards action markers and measurable
   terms; it cannot prove that a criterion is meaningful, complete or correctly
   scoped.
@@ -623,5 +746,25 @@ python -m pytest -q
 - **The scorer imports the production schema.** That keeps schema validity
   aligned with the API, but a future production schema change will require
   re-running these tests and possibly relabelling cases.
+- **Only one repeat per case.** No run-to-run variance is measured, so a single
+  observation is all any delta rests on.
+- **The Persian output-language issue is unresolved.** `openai/gpt-oss-20b`
+  answers the Persian case `PRD-FA-04` in English in both prompt variants:
+  `language_fidelity` is `0.0` while coverage is now `1.0`. The experimental
+  prompt did not fix this, and no production prompt change was made. Treat
+  Persian coverage and Persian output language as two separate results.
+- **`language_fidelity` measures script, not language quality.** It counts
+  characters in the expected script; a Persian sentence of nonsense still
+  scores `1.0`. It also gives an aggregate of `0.5` on a mixed English/Persian
+  case set, so read it per case.
+- **`atomicity` does not catch the opposite failure.** A card is merged when it
+  satisfies two required requirements lexically. One requirement split across
+  two cards is not flagged; it shows up as missing coverage instead.
+- **The two new dimensions have no history.** `language_fidelity` and
+  `atomicity` did not exist before scorer `2.0`, so their re-scored values
+  cannot be compared with the historical files.
+- **Re-scoring is not re-running.** A `rescore` file reuses the saved
+  candidate. It cannot show how a model would behave today, and it does not
+  remove the one-candidate-per-case limitation.
 - **No production behaviour changed.** The PRD prompt, `prd_service.py`, the
   API schema, duplicate detection, security and architecture are untouched.
