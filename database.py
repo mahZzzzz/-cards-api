@@ -22,10 +22,11 @@ AI_USAGE_MAX_ROWS = 10_000
 
 # Database backend selection.
 #
-# SQLite remains the default and the only backend that can open a connection
-# in this step. DATABASE_URL is optional, validated when a connection is
-# requested, and never silently falls back to SQLite. PostgreSQL is validated
-# only; its driver and engine are introduced in a later migration step.
+# SQLite remains the default and the only backend that can open a runtime
+# connection. DATABASE_URL is optional, validated when a connection is
+# requested, and never silently falls back to SQLite. The SQL paths are
+# PostgreSQL-compatible, but online PostgreSQL activation requires a driver,
+# server verification and is intentionally still disabled.
 
 SQLITE_BACKEND = "sqlite"
 POSTGRESQL_BACKEND = "postgresql"
@@ -49,7 +50,11 @@ class PostgresInTestsError(DatabaseConfigurationError):
 
 
 class PostgresBackendUnavailable(DatabaseConfigurationError):
-    """PostgreSQL is configured but is not implemented in this step."""
+    """PostgreSQL is configured but runtime PostgreSQL is not enabled."""
+
+
+class UserAlreadyExistsError(Exception):
+    """A user with the requested username already exists."""
 
 
 @dataclass(frozen=True)
@@ -216,19 +221,55 @@ def get_connection():
         # exist. A driver and server are not available in this step.
         raise PostgresBackendUnavailable(
             "DATABASE_URL selects PostgreSQL, but runtime PostgreSQL "
-            "connections are disabled in this step. SQL dialect compatibility "
-            "and offline migration generation are available; concurrency and "
-            "online verification are later steps."
+            "connections remain disabled. SQL dialect compatibility, "
+            "offline migration generation and concurrency-safe SQL are "
+            "available, but no online PostgreSQL driver/server verification "
+            "has been completed."
         )
 
     connection = sqlite3.connect(config.sqlite_path)
     connection.row_factory = sqlite3.Row
-    execute_sql(connection, "PRAGMA foreign_keys = ON")
+    return _configure_connection(connection, config.backend)
+
+
+def _configure_connection(connection, backend: str):
+    """Apply backend-specific connection settings.
+
+    SQLite needs foreign-key enforcement enabled per connection. PostgreSQL
+    enforces foreign keys by default, so a PostgreSQL connection must never
+    receive SQLite-only PRAGMA statements.
+    """
+
+    if backend == SQLITE_BACKEND:
+        execute_sql(connection, "PRAGMA foreign_keys = ON")
+
     return connection
 
 
+def _begin_sqlite_write(connection):
+    """Take SQLite's write lock before a read-modify-write sequence.
+
+    Deferred transactions can fail when a transaction that has already read
+    tries to upgrade to a writer while another process holds the lock.
+    ``BEGIN IMMEDIATE`` avoids that upgrade race. PostgreSQL relies on
+    row-level locks and explicit advisory locks instead.
+    """
+
+    if backend_for(connection) != SQLITE_BACKEND:
+        return
+
+    if not connection.in_transaction:
+        execute_sql(connection, "BEGIN IMMEDIATE")
+
+
 def _seed_counter(connection, name: str, table: str):
-    """Ensure a counter is at least one greater than the largest stored ID."""
+    """Ensure a counter is at least one greater than the largest stored ID.
+
+    The comparison and update happen in one UPSERT so concurrent
+    initialisation can only raise a counter, never rewind it.
+    """
+
+    _begin_sqlite_write(connection)
 
     maximum = execute_sql(
         connection,
@@ -236,47 +277,86 @@ def _seed_counter(connection, name: str, table: str):
     ).fetchone()[0]
     minimum = maximum + 1
 
-    row = execute_sql(
+    execute_sql(
         connection,
-        "SELECT value FROM counters WHERE name = ?",
-        (name,),
-    ).fetchone()
-
-    if row is None:
-        execute_sql(
-            connection,
-            "INSERT INTO counters (name, value) VALUES (?, ?)",
-            (name, minimum),
-        )
-    elif row["value"] < minimum:
-        execute_sql(
-            connection,
-            "UPDATE counters SET value = ? WHERE name = ?",
-            (minimum, name),
-        )
+        """
+        INSERT INTO counters (name, value)
+        VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            value = CASE
+                WHEN counters.value < excluded.value
+                THEN excluded.value
+                ELSE counters.value
+            END
+        """,
+        (name, minimum),
+    )
 
 
 def _bump_counter(connection, name: str, minimum: int):
-    """Raise a counter to at least the supplied minimum value."""
+    """Raise a counter to at least the supplied minimum value.
+
+    This is a single monotonic UPSERT, so concurrent writers never overwrite
+    a larger value with a smaller one.
+    """
+
+    execute_sql(
+        connection,
+        """
+        INSERT INTO counters (name, value)
+        VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            value = CASE
+                WHEN counters.value < excluded.value
+                THEN excluded.value
+                ELSE counters.value
+            END
+        """,
+        (name, minimum),
+    )
+
+
+_SQLITE_SUPPORTS_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def _allocate_counter(connection, name: str, table: str) -> int:
+    """Atomically claim and return the next ID for a counter.
+
+    The increment and read are one statement on PostgreSQL and on SQLite
+    versions that support ``RETURNING``. Older SQLite versions perform the
+    increment and read inside the write transaction opened by
+    :func:`_seed_counter`, which is equally serialised.
+    """
+
+    _seed_counter(connection, name, table)
+
+    if (
+        backend_for(connection) == SQLITE_BACKEND
+        and not _SQLITE_SUPPORTS_RETURNING
+    ):
+        execute_sql(
+            connection,
+            "UPDATE counters SET value = value + 1 WHERE name = ?",
+            (name,),
+        )
+        value = execute_sql(
+            connection,
+            "SELECT value FROM counters WHERE name = ?",
+            (name,),
+        ).fetchone()[0]
+        return value - 1
 
     row = execute_sql(
         connection,
-        "SELECT value FROM counters WHERE name = ?",
+        """
+        UPDATE counters
+        SET value = value + 1
+        WHERE name = ?
+        RETURNING value
+        """,
         (name,),
     ).fetchone()
-
-    if row is None:
-        execute_sql(
-            connection,
-            "INSERT INTO counters (name, value) VALUES (?, ?)",
-            (name, minimum),
-        )
-    elif row["value"] < minimum:
-        execute_sql(
-            connection,
-            "UPDATE counters SET value = ? WHERE name = ?",
-            (minimum, name),
-        )
+    return row[0] - 1
 
 
 def _get_counter(connection, name: str) -> int:
@@ -290,6 +370,7 @@ def _get_counter(connection, name: str) -> int:
 
 # Public aliases used by app.cards.repository. The private names stay for
 # existing internal callers.
+allocate_counter = _allocate_counter
 bump_counter = _bump_counter
 get_counter = _get_counter
 
@@ -428,6 +509,21 @@ def get_next_ids():
     return _repository().get_next_ids()
 
 
+def _is_unique_violation(error: Exception) -> bool:
+    """Return True for a SQLite or DB-API unique-constraint failure."""
+
+    if isinstance(error, sqlite3.IntegrityError):
+        return "unique" in str(error).casefold()
+
+    if getattr(error, "sqlstate", None) == "23505":
+        return True
+
+    if getattr(error, "pgcode", None) == "23505":
+        return True
+
+    return getattr(getattr(error, "diag", None), "sqlstate", None) == "23505"
+
+
 def create_user(
     username: str,
     password_hash: str,
@@ -453,17 +549,25 @@ def create_user(
     user_id = None
 
     try:
-        with connection:
-            cursor = execute_sql(
-                connection,
-                sql,
-                (username, password_hash, role, created_at),
-            )
+        try:
+            with connection:
+                cursor = execute_sql(
+                    connection,
+                    sql,
+                    (username, password_hash, role, created_at),
+                )
 
-            if backend == POSTGRESQL_BACKEND:
-                user_id = cursor.fetchone()[0]
-            else:
-                user_id = cursor.lastrowid
+                if backend == POSTGRESQL_BACKEND:
+                    user_id = cursor.fetchone()[0]
+                else:
+                    user_id = cursor.lastrowid
+        except Exception as error:
+            if _is_unique_violation(error):
+                raise UserAlreadyExistsError(
+                    "A user with this username already exists."
+                ) from error
+
+            raise
     finally:
         connection.close()
 
@@ -772,10 +876,19 @@ def consume_ai_quotas(
     backend = backend_for(connection)
 
     try:
-        if backend != POSTGRESQL_BACKEND:
+        if backend == POSTGRESQL_BACKEND:
+            # Serialise the read/check/write sequence for this user. A
+            # transaction-scoped advisory lock is released automatically by
+            # COMMIT or ROLLBACK, so a rejected request cannot leave the user
+            # blocked. PostgreSQL starts the transaction on this statement.
+            execute_sql(
+                connection,
+                "SELECT pg_advisory_xact_lock(?)",
+                (user_id,),
+            )
+        else:
             # Serialize the read/check/write sequence across SQLite
-            # processes. PostgreSQL starts a transaction implicitly on the
-            # first statement; its locking strategy is handled separately.
+            # processes.
             execute_sql(connection, "BEGIN IMMEDIATE")
 
         # Expire stale windows and cap the table under abuse.

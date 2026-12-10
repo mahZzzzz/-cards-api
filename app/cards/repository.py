@@ -1,9 +1,10 @@
-"""SQLite persistence for cards and comments.
+"""Persistence for cards and comments.
 
 Connections and the database path stay owned by :mod:`database`: every
 operation calls ``database.get_connection()`` so the ``DB_PATH`` monkeypatch
 used by the test suite keeps working. Counters are shared with the rest of
-the application and live in the ``counters`` table.
+the application and live in the ``counters`` table; allocation is atomic so
+concurrent writers never reuse an ID.
 """
 
 import database
@@ -11,12 +12,23 @@ from app.sql import execute as execute_sql
 
 
 def create_card(card: dict):
-    """Insert a new card and advance the persistent card ID counter."""
+    """Insert a new card and return its atomically allocated ID.
+
+    The caller supplies a candidate ``id`` for compatibility, but the
+    persistent counter is authoritative: allocation and insertion share one
+    transaction, so concurrent writers cannot choose the same ID and a failed
+    insert rolls the allocation back.
+    """
 
     connection = database.get_connection()
 
     try:
         with connection:
+            card_id = database.allocate_counter(
+                connection,
+                database.CARD_COUNTER,
+                "cards",
+            )
             execute_sql(
                 connection,
                 """
@@ -26,20 +38,17 @@ def create_card(card: dict):
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (
-                    card["id"],
+                    card_id,
                     card["title"],
                     card["description"],
                     card["status"],
                     card.get("assignee"),
                 ),
             )
-            database.bump_counter(
-                connection,
-                database.CARD_COUNTER,
-                card["id"] + 1,
-            )
     finally:
         connection.close()
+
+    return card_id
 
 
 def save_card(card: dict):
@@ -91,12 +100,21 @@ def load_cards():
 
 
 def create_comment(comment: dict):
-    """Insert a new comment and advance the persistent comment ID counter."""
+    """Insert a new comment and return its atomically allocated ID.
+
+    Allocation and insertion share one transaction, matching
+    :func:`create_card` so concurrent writers cannot reuse a comment ID.
+    """
 
     connection = database.get_connection()
 
     try:
         with connection:
+            comment_id = database.allocate_counter(
+                connection,
+                database.COMMENT_COUNTER,
+                "comments",
+            )
             execute_sql(
                 connection,
                 """
@@ -106,19 +124,16 @@ def create_comment(comment: dict):
                 VALUES (?, ?, ?, ?)
                 """,
                 (
-                    comment["id"],
+                    comment_id,
                     comment["card_id"],
                     comment["author"],
                     comment["text"],
                 ),
             )
-            database.bump_counter(
-                connection,
-                database.COMMENT_COUNTER,
-                comment["id"] + 1,
-            )
     finally:
         connection.close()
+
+    return comment_id
 
 
 def load_comments():

@@ -240,16 +240,26 @@ async def create_comment(
             detail="Card not found"
         )
 
-    new_comment = CommentRead(
-        id=state.next_comment_id,
-        card_id=card_id,
-        author=_user["username"],
-        text=comment.text
+    # The repository allocates the ID atomically; the submitted candidate is
+    # only kept for backward compatibility with the payload shape.
+    comment_id = database.create_comment(
+        {
+            "id": state.next_comment_id,
+            "card_id": card_id,
+            "author": _user["username"],
+            "text": comment.text,
+        }
     )
 
-    database.create_comment(new_comment.model_dump(mode="json"))
+    new_comment = CommentRead(
+        id=comment_id,
+        card_id=card_id,
+        author=_user["username"],
+        text=comment.text,
+    )
+
     comments[new_comment.id] = new_comment
-    state.next_comment_id += 1
+    state.next_comment_id = max(state.next_comment_id, new_comment.id) + 1
     next_comment_id = state.next_comment_id
 
     return new_comment

@@ -34,19 +34,32 @@ class NullFieldError(Exception):
 
 
 def create_card(payload: CardCreate) -> CardRead:
-    """Create a spec card, persist it, then publish it in the cache."""
+    """Create a spec card, persist it, then publish it in the cache.
+
+    The repository allocates the ID atomically from the persistent counter.
+    The candidate ID only keeps the serialized payload backward compatible.
+    """
+
+    card_id = repository.create_card(
+        {
+            "id": state.next_card_id,
+            "title": payload.title,
+            "description": payload.description,
+            "status": CardStatus.SPEC.value,
+            "assignee": payload.assignee,
+        }
+    )
 
     new_card = CardRead(
-        id=state.next_card_id,
+        id=card_id,
         title=payload.title,
         description=payload.description,
         status=CardStatus.SPEC,
         assignee=payload.assignee,
     )
 
-    repository.create_card(new_card.model_dump(mode="json"))
     state.cards[new_card.id] = new_card
-    state.next_card_id += 1
+    state.next_card_id = max(state.next_card_id, new_card.id) + 1
 
     return new_card
 
