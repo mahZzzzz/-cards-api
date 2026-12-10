@@ -7,6 +7,7 @@ the application and live in the ``counters`` table.
 """
 
 import database
+from app.sql import execute as execute_sql
 
 
 def create_card(card: dict):
@@ -16,7 +17,8 @@ def create_card(card: dict):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO cards (
                     id, title, description, status, assignee
@@ -47,7 +49,8 @@ def save_card(card: dict):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO cards (
                     id, title, description, status, assignee
@@ -77,7 +80,8 @@ def load_cards():
     connection = database.get_connection()
 
     try:
-        rows = connection.execute(
+        rows = execute_sql(
+            connection,
             "SELECT * FROM cards ORDER BY id"
         ).fetchall()
     finally:
@@ -93,7 +97,8 @@ def create_comment(comment: dict):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO comments (
                     id, card_id, author, text
@@ -122,7 +127,8 @@ def load_comments():
     connection = database.get_connection()
 
     try:
-        rows = connection.execute(
+        rows = execute_sql(
+            connection,
             "SELECT * FROM comments ORDER BY id"
         ).fetchall()
     finally:
@@ -138,11 +144,13 @@ def delete_card(card_id: int) -> bool:
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM comments WHERE card_id = ?",
                 (card_id,),
             )
-            cursor = connection.execute(
+            cursor = execute_sql(
+                connection,
                 "DELETE FROM cards WHERE id = ?",
                 (card_id,),
             )

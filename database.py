@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from app.sql import execute as execute_sql
+
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
 
 CARD_COUNTER = "next_card_id"
@@ -220,30 +222,34 @@ def get_connection():
 
     connection = sqlite3.connect(config.sqlite_path)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+    execute_sql(connection, "PRAGMA foreign_keys = ON")
     return connection
 
 
 def _seed_counter(connection, name: str, table: str):
     """Ensure a counter is at least one greater than the largest stored ID."""
 
-    maximum = connection.execute(
+    maximum = execute_sql(
+        connection,
         f"SELECT COALESCE(MAX(id), 0) FROM {table}"
     ).fetchone()[0]
     minimum = maximum + 1
 
-    row = connection.execute(
+    row = execute_sql(
+        connection,
         "SELECT value FROM counters WHERE name = ?",
         (name,),
     ).fetchone()
 
     if row is None:
-        connection.execute(
+        execute_sql(
+            connection,
             "INSERT INTO counters (name, value) VALUES (?, ?)",
             (name, minimum),
         )
     elif row["value"] < minimum:
-        connection.execute(
+        execute_sql(
+            connection,
             "UPDATE counters SET value = ? WHERE name = ?",
             (minimum, name),
         )
@@ -252,25 +258,29 @@ def _seed_counter(connection, name: str, table: str):
 def _bump_counter(connection, name: str, minimum: int):
     """Raise a counter to at least the supplied minimum value."""
 
-    row = connection.execute(
+    row = execute_sql(
+        connection,
         "SELECT value FROM counters WHERE name = ?",
         (name,),
     ).fetchone()
 
     if row is None:
-        connection.execute(
+        execute_sql(
+            connection,
             "INSERT INTO counters (name, value) VALUES (?, ?)",
             (name, minimum),
         )
     elif row["value"] < minimum:
-        connection.execute(
+        execute_sql(
+            connection,
             "UPDATE counters SET value = ? WHERE name = ?",
             (minimum, name),
         )
 
 
 def _get_counter(connection, name: str) -> int:
-    row = connection.execute(
+    row = execute_sql(
+        connection,
         "SELECT value FROM counters WHERE name = ?",
         (name,),
     ).fetchone()
@@ -298,7 +308,7 @@ def initialize_database():
 
     try:
         with connection:
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS cards (
                     id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -308,7 +318,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS comments (
                     id INTEGER PRIMARY KEY,
                     card_id INTEGER NOT NULL,
@@ -318,7 +328,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS counters (
                     name TEXT PRIMARY KEY,
                     value INTEGER NOT NULL
@@ -327,7 +337,7 @@ def initialize_database():
 
             # Authentication tables. These are additive only and never
             # touch existing cards, comments, or counters.
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY,
                     username TEXT NOT NULL UNIQUE,
@@ -338,7 +348,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY,
                     user_id INTEGER NOT NULL,
@@ -347,7 +357,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS login_attempts (
                     attempt_key TEXT PRIMARY KEY,
                     failed_count INTEGER NOT NULL,
@@ -357,7 +367,7 @@ def initialize_database():
             """)
 
             # AI quotas are scoped to the authenticated user and route.
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS ai_usage (
                     user_id INTEGER NOT NULL,
                     route TEXT NOT NULL,
@@ -429,7 +439,8 @@ def create_user(
 
     try:
         with connection:
-            cursor = connection.execute(
+            cursor = execute_sql(
+                connection,
                 """
                 INSERT INTO users (
                     username, password_hash, role, created_at
@@ -450,7 +461,8 @@ def get_user_by_username(username: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             "SELECT * FROM users WHERE username = ?",
             (username,),
         ).fetchone()
@@ -466,7 +478,8 @@ def get_user_by_id(user_id: int):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             "SELECT * FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
@@ -482,7 +495,8 @@ def count_users() -> int:
     connection = get_connection()
 
     try:
-        return connection.execute(
+        return execute_sql(
+            connection,
             "SELECT COUNT(*) FROM users"
         ).fetchone()[0]
     finally:
@@ -496,7 +510,8 @@ def update_user_password_hash(user_id: int, password_hash: str) -> bool:
 
     try:
         with connection:
-            cursor = connection.execute(
+            cursor = execute_sql(
+                connection,
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (password_hash, user_id),
             )
@@ -517,7 +532,8 @@ def create_session(
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO sessions (token_hash, user_id, expires_at)
                 VALUES (?, ?, ?)
@@ -534,7 +550,8 @@ def get_session(token_hash: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             """
             SELECT
                 sessions.token_hash,
@@ -561,7 +578,8 @@ def delete_session(token_hash: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM sessions WHERE token_hash = ?",
                 (token_hash,),
             )
@@ -576,7 +594,8 @@ def delete_expired_sessions(now_iso: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM sessions WHERE expires_at <= ?",
                 (now_iso,),
             )
@@ -590,7 +609,8 @@ def get_login_attempt(attempt_key: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             """
             SELECT
                 attempt_key,
@@ -630,7 +650,8 @@ def record_login_failure(
     try:
         with connection:
             # One UPSERT keeps concurrent failures from losing increments.
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO login_attempts (
                     attempt_key, failed_count, window_started_at, locked_until
@@ -667,7 +688,8 @@ def record_login_failure(
             )
 
             # Drop expired records and cap the table under spray attacks.
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 DELETE FROM login_attempts
                 WHERE window_started_at <= ?
@@ -676,12 +698,14 @@ def record_login_failure(
                 (window_start_iso, now_iso),
             )
 
-            total = connection.execute(
+            total = execute_sql(
+                connection,
                 "SELECT COUNT(*) FROM login_attempts"
             ).fetchone()[0]
 
             if total > max_rows:
-                connection.execute(
+                execute_sql(
+                    connection,
                     """
                     DELETE FROM login_attempts
                     WHERE attempt_key IN (
@@ -704,7 +728,8 @@ def clear_login_failures(attempt_key: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM login_attempts WHERE attempt_key = ?",
                 (attempt_key,),
             )
@@ -732,20 +757,23 @@ def consume_ai_quotas(
 
     try:
         # Serialize the read/check/write sequence across processes.
-        connection.execute("BEGIN IMMEDIATE")
+        execute_sql(connection, "BEGIN IMMEDIATE")
 
         # Expire stale windows and cap the table under abuse.
-        connection.execute(
+        execute_sql(
+            connection,
             "DELETE FROM ai_usage WHERE window_started_at <= ?",
             (now_epoch - longest_window,),
         )
 
-        total = connection.execute(
+        total = execute_sql(
+            connection,
             "SELECT COUNT(*) FROM ai_usage"
         ).fetchone()[0]
 
         if total > AI_USAGE_MAX_ROWS:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 DELETE FROM ai_usage
                 WHERE rowid IN (
@@ -762,7 +790,8 @@ def consume_ai_quotas(
         retry_after = 0
 
         for route, limit, window_seconds in quotas:
-            row = connection.execute(
+            row = execute_sql(
+                connection,
                 """
                 SELECT window_started_at, request_count
                 FROM ai_usage
@@ -795,7 +824,8 @@ def consume_ai_quotas(
             return max(1, retry_after)
 
         for route, started_at, current_count in decisions:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO ai_usage (
                     user_id, route, window_started_at, request_count
