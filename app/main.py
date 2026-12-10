@@ -28,6 +28,7 @@ from fastapi import File, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 import database
+from app import state
 from app.security_logging import (
     configure_security_logging,
     log_security_event,
@@ -179,48 +180,29 @@ app = create_app(APP_ENV)
 app.include_router(auth_router)
 
 
-# Temporary in-memory storage
-comments: dict[int, CommentRead] = {}
-next_comment_id = 1
+# Compatibility aliases over the shared state in app.state. These must stay
+# bound to the same objects: tests and routes mutate them in place.
+cards = state.cards
+comments = state.comments
 
 # Aliases for compatibility with different storage naming conventions
 card_comments = comments
 comment_store = comments
 comments_store = comments
 
-
-class _CardsDict(dict):
-    def clear(self):
-        super().clear()
-        comments.clear()
-        global next_comment_id
-        next_comment_id = 1
-
-
-cards: _CardsDict = _CardsDict()
-next_card_id = 1
+# Read-only mirrors for callers that inspect these module attributes. The
+# authoritative counters live in app.state and are written back here on every
+# mutation and reload, so nothing here is a stale source of truth.
+next_card_id = state.next_card_id
+next_comment_id = state.next_comment_id
 
 
 def reload_storage_from_db():
-    """Replace the in-memory cache with persisted cards and comments."""
+    """Reload the shared cache and resync the compatibility counters."""
 
     global next_card_id, next_comment_id
 
-    stored_cards = database.load_cards()
-    stored_comments = database.load_comments()
-
-    cards.clear()
-    comments.clear()
-
-    for row in stored_cards:
-        card = CardRead.model_validate(row)
-        cards[card.id] = card
-
-    for row in stored_comments:
-        comment = CommentRead.model_validate(row)
-        comments[comment.id] = comment
-
-    next_card_id, next_comment_id = database.get_next_ids()
+    next_card_id, next_comment_id = state.reload()
 
 
 def initialize_storage():
@@ -253,7 +235,7 @@ async def create_card(
     global next_card_id
 
     new_card = CardRead(
-        id=next_card_id,
+        id=state.next_card_id,
         title=card.title,
         description=card.description,
         status=CardStatus.SPEC,
@@ -261,8 +243,9 @@ async def create_card(
     )
 
     database.create_card(new_card.model_dump(mode="json"))
-    cards[next_card_id] = new_card
-    next_card_id += 1
+    cards[new_card.id] = new_card
+    state.next_card_id += 1
+    next_card_id = state.next_card_id
 
     return new_card
 
@@ -431,15 +414,16 @@ async def create_comment(
         )
 
     new_comment = CommentRead(
-        id=next_comment_id,
+        id=state.next_comment_id,
         card_id=card_id,
         author=_user["username"],
         text=comment.text
     )
 
     database.create_comment(new_comment.model_dump(mode="json"))
-    comments[next_comment_id] = new_comment
-    next_comment_id += 1
+    comments[new_comment.id] = new_comment
+    state.next_comment_id += 1
+    next_comment_id = state.next_comment_id
 
     return new_comment
 
