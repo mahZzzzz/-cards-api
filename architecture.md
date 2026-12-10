@@ -465,7 +465,7 @@ file).
 | ID | Decision | Consequence |
 |---|---|---|
 | AD-01 | Layered monolith with function-style modules, no DI container | Small codebase, easy to read; module-level state is implicit coupling |
-| AD-02 | SQLite as the single store, file-based, no ORM | Zero-ops persistence; limited concurrency and no migrations framework |
+| AD-02 | SQLite as the single runtime store, file-based, no ORM | Zero-ops persistence; limited concurrency; Alembic now owns the baseline schema, but startup still only creates missing tables |
 | AD-03 | In-memory cache with SQLite write-through | Fast reads; single-worker constraint (§5) |
 | AD-04 | Persisted ID counters, no reuse | Stable IDs across restarts and deletes |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
@@ -518,10 +518,12 @@ single-worker instance or a widely shared NAT address is still not addressed.
 **Maintainability.** Modules have clear single responsibilities and Pydantic
 models act as the contract, but the layering is conventional rather than
 enforced: route handlers call `database` directly, cache state is global, and
-there is no schema-migration tool — `initialize_database` only creates missing
-tables. Tests are organized by feature and share an isolated-database fixture,
-which keeps them fast and independent; manual operator checks live under
-`scripts/` and are excluded from collection (§11).
+startup still only calls `initialize_database` rather than running migrations.
+Alembic provides a baseline and offline PostgreSQL SQL, but no automatic
+migration or runtime PostgreSQL path exists. Tests are organized by feature and
+share an isolated-database fixture, which keeps them fast and independent;
+manual operator checks live under `scripts/` and are excluded from collection
+(§11).
 
 **Reliability.** Persistence is write-through and transactional for deletes,
 and counters are seeded defensively. Failure modes are explicit (`413`, `422`,
@@ -536,11 +538,13 @@ Starlette's generic response.
 
 ## 16. Future options (not implemented)
 
-- **PostgreSQL migration: NOT implemented.** The system stores data in SQLite
-  via `database.py`. A move to PostgreSQL remains a future option and would
-  require a migration path for cards, comments, counters, users, sessions,
-  login attempts and AI usage. No migration script, dual-write path or
-  versioned schema tooling exists in the repository today.
+- **PostgreSQL runtime: NOT implemented.** SQL paths, the Alembic baseline,
+  offline PostgreSQL DDL and an explicit read-only SQLite → PostgreSQL data
+  migration command exist (Step 6.4). Runtime connections, online PostgreSQL
+  Alembic migrations and live-server verification remain disabled, so the
+  migration is not production-ready. See
+  `docs/sqlite-to-postgres-data-migration.md` for the procedure, guarantees,
+  rollback and blockers.
 - Per-card ownership or multi-tenant scoping (declined by N-7 decision 1;
   revisit only with instructor approval).
 - Token rotation, shorter TTLs, MFA, account lifecycle endpoints.

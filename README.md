@@ -31,8 +31,13 @@ A REST API for managing task cards, developed with FastAPI and Pydantic.
 Cards use a Router → Service → Repository layout with a temporary
 single-process in-memory cache. See
 [ADR 0001: Router/Service/Repository refactor](docs/adr/0001-router-service-repository.md)
-for layer responsibilities, limitations, and the planned PostgreSQL/Alembic
-migration.
+for layer responsibilities and limitations.
+
+An explicitly invoked, offline-tested SQLite → PostgreSQL data migration
+command exists, but PostgreSQL runtime connections and online PostgreSQL
+Alembic migrations remain disabled. See
+[SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+for prerequisites, commands, verification and the remaining blockers.
 
 ## Installation
 
