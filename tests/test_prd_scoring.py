@@ -8,7 +8,7 @@ import copy
 
 import pytest
 
-from evals import prd_scoring
+from evals import prd_eval, prd_scoring
 
 
 def sample_case():
@@ -479,3 +479,197 @@ def test_score_case_does_not_mutate_the_inputs():
 
     assert case == original_case
     assert candidate == original_candidate
+
+
+# ---------------------------------------------------------------------------
+# Regression coverage for lexical matching reliability
+#
+# The tests below encode behaviour the scorer does not implement yet. They are
+# expected to fail until the matching work and the label revision land, so they
+# are kept separate from the contract tests above. Candidate drafts are written
+# by hand; the paraphrase tests read the labelled case from
+# ``evals/prd_cases.jsonl`` so the dataset, not a test-local copy, decides.
+# No test calls a model, the application database or the network.
+# ---------------------------------------------------------------------------
+
+
+def numeric_limit_case():
+    return {
+        "id": "PRD-TEST-NUM",
+        "language": "en",
+        "category": "boundary",
+        "requirements": [
+            {
+                "id": "R1",
+                "summary": "Title is limited to 100 characters",
+                "must_have": True,
+                "pages": [1],
+                "keyword_groups": [["100"], ["character", "characters"]],
+            }
+        ],
+    }
+
+
+def dataset_case(case_id):
+    """Return one labelled case from ``evals/prd_cases.jsonl``.
+
+    The paraphrase tests must judge the real labels: a test-local copy of the
+    keyword groups would pass or fail independently of the dataset.
+    """
+
+    for case in prd_eval.load_cases():
+        if case["id"] == case_id:
+            return case
+
+    raise AssertionError(f"unknown dataset case: {case_id}")
+
+
+def titles_to_cards(*titles):
+    return [
+        {"title": title, "goal": "", "acceptance_criteria": []}
+        for title in titles
+    ]
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "Scan the barcode.",
+        "Showcase the annual report.",
+        "American English is used.",
+    ],
+)
+def test_testability_marker_must_start_a_word(criterion):
+    """An action marker hidden inside a longer word is not an action."""
+
+    result = prd_scoring.score_testability(
+        [card("Incidental marker", "No real action", [criterion])]
+    )
+
+    assert result["card_scores"][0]["testable_criteria"] == 0
+    assert result["card_scores"][0]["flags"]["checkable_actions"] is False
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "این مورد را بپردازد.",
+        "کارت را بردارد.",
+    ],
+)
+def test_persian_marker_must_start_a_word(criterion):
+    """A Persian marker hidden inside a longer word is not an action."""
+
+    result = prd_scoring.score_testability(
+        [card("Incidental marker", "No real action", [criterion])]
+    )
+
+    assert result["card_scores"][0]["testable_criteria"] == 0
+
+
+def test_persian_marker_matches_a_whole_word():
+    result = prd_scoring.score_testability(
+        [card("Rejection", "Reject the request", ["این درخواست رد شود."])]
+    )
+
+    assert result["card_scores"][0]["testable_criteria"] == 1
+
+
+def test_numeric_keyword_does_not_match_a_longer_number():
+    """``100`` must not be satisfied by a ``1000``-character limit."""
+
+    candidate = breakdown(
+        card(
+            "Title limit",
+            "Cap the title length",
+            ["A title may not exceed 1000 characters."],
+        )
+    )
+
+    result = prd_scoring.match_requirements(
+        numeric_limit_case(),
+        candidate["cards"],
+    )
+
+    assert result["covered"] == []
+    assert result["missing"] == ["R1"]
+
+
+def test_numeric_keyword_matches_its_exact_value():
+    candidate = breakdown(
+        card(
+            "Title limit",
+            "Cap the title length",
+            ["A title may not exceed 100 characters."],
+        )
+    )
+
+    result = prd_scoring.match_requirements(
+        numeric_limit_case(),
+        candidate["cards"],
+    )
+
+    assert result["covered"] == ["R1"]
+
+
+def test_requirement_coverage_accepts_a_faithful_cross_language_draft():
+    """A Persian PRD answered faithfully in English still meets the requirement."""
+
+    candidate = breakdown(
+        *titles_to_cards(
+            "Email notification for card assignment",
+            "Email notification for new comments",
+            "Choose immediate or daily summary sending mode",
+        )
+    )
+
+    result = prd_scoring.match_requirements(
+        dataset_case("PRD-FA-04"),
+        candidate["cards"],
+    )
+
+    assert result["missing"] == []
+    assert result["coverage"] == pytest.approx(1.0)
+
+
+def test_requirement_coverage_accepts_a_persian_synonym_draft():
+    """``اطلاع‌رسانی`` is a correct Persian wording of ``اعلان``."""
+
+    candidate = breakdown(
+        *titles_to_cards(
+            "اطلاع‌رسانی ایمیلی هنگام تخصیص کارت",
+            "اطلاع‌رسانی ایمیلی برای نظرات جدید",
+            "انتخاب بین ارسال فوری یا خلاصه روزانه",
+        )
+    )
+
+    result = prd_scoring.match_requirements(
+        dataset_case("PRD-FA-04"),
+        candidate["cards"],
+    )
+
+    assert result["missing"] == []
+    assert result["coverage"] == pytest.approx(1.0)
+
+
+def test_requirement_coverage_accepts_an_english_paraphrase():
+    """``invalid credentials ... disclose`` states the ``failed login ... reveal`` rule."""
+
+    candidate = breakdown(
+        card(
+            "Log in with secure error handling",
+            "Authenticate registered users",
+            [
+                "Invalid credentials result in an error message.",
+                "The error message does not disclose whether the email exists.",
+            ],
+        )
+    )
+
+    result = prd_scoring.match_requirements(
+        dataset_case("PRD-EN-06"),
+        candidate["cards"],
+    )
+
+    assert "R3" in result["covered"]
+    assert "R3" not in result["missing"]

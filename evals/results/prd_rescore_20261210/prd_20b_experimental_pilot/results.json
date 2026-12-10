@@ -1,0 +1,529 @@
+{
+  "evaluation": "prd-breakdown",
+  "mode": "rescore",
+  "label_status": "synthetic-unreviewed",
+  "generated_at": "2026-12-10T04:21:10+00:00",
+  "metadata": {
+    "dataset_path": "C:\\Users\\Asus\\Desktop\\cards-api\\evals\\prd_cases.jsonl",
+    "dataset_sha256": "dda763ceae7383e7192e4321c5641785c7d79b6030d0416e2072dd4cb5cc3006",
+    "model_id": "openai/gpt-oss-20b",
+    "python_version": "3.12.0",
+    "prompt_source": "evals.prd_eval.build_experimental_messages",
+    "source_run": "prd_20b_experimental_pilot",
+    "source_dataset_sha256": "823e503f1dfbb91e1e275162337c9001712c2cb11d66fecf43392ab861f82179",
+    "scorer_version": "2.0",
+    "source_scorer_version": "unversioned (pre-2.0)",
+    "label_revision_status": "synthetic-unreviewed",
+    "revised_labels": {
+      "date": "2026-12-10",
+      "status": "synthetic-unreviewed",
+      "cases": {
+        "PRD-FA-04": "notification terminology aliases: Persian synonyms (اطلاع‌رسانی, اختصاص) and English translations",
+        "PRD-EN-06": "R3 aliases for invalid credentials, failed authentication and non-disclosure wording"
+      }
+    },
+    "rescored_at": "2026-12-10T04:21:10+00:00"
+  },
+  "config": {
+    "case_ids": [
+      "PRD-EN-01",
+      "PRD-EN-02"
+    ],
+    "cases": 2,
+    "repeats": 1,
+    "retries": 0,
+    "temperature": 0,
+    "max_completion_tokens": 8192,
+    "prompt_variant": "experimental"
+  },
+  "results": [
+    {
+      "case_id": "PRD-EN-01",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "f230ef7ff353229d00af5b85f12c79c30cb53601716d5642b98866a1e5a5a7d0",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement password reset request email",
+            "goal": "Allow users to request a password reset email",
+            "acceptance_criteria": [
+              "User can submit their email address to request a password reset",
+              "System sends a password reset email containing a reset link",
+              "The email is sent within a reasonable time after request"
+            ],
+            "dependencies": [],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Enforce password reset link expiration",
+            "goal": "Ensure the password reset link expires after 30 minutes",
+            "acceptance_criteria": [
+              "The reset link is valid for 30 minutes from the time it is generated",
+              "After 30 minutes, attempting to use the link results in an error indicating expiration"
+            ],
+            "dependencies": [
+              "Implement password reset request email"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": []
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-01",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        },
+        "language_fidelity": {
+          "expected_language": "en",
+          "cards": 2,
+          "score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 222
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 202
+            }
+          ]
+        },
+        "atomicity": {
+          "cards": 2,
+          "merged_cards": [],
+          "merged_card_count": 0,
+          "max_requirements_per_card": 1,
+          "score": 1.0
+        }
+      },
+      "historical_score": {
+        "case_id": "PRD-EN-01",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    },
+    {
+      "case_id": "PRD-EN-02",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "b9463752d718cb5b7423fd59e9985a7bdb1603edb80991698e8cc2937790061d",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Allow attachment uploads up to 10 MB",
+            "goal": "Enable members to upload attachments whose size does not exceed 10 MB.",
+            "acceptance_criteria": [
+              "A member can successfully upload a file of exactly 10 MB.",
+              "A member can successfully upload a file smaller than 10 MB.",
+              "The upload completes without error for files ≤10 MB."
+            ],
+            "dependencies": [],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Reject attachment uploads larger than 10 MB with error message",
+            "goal": "Prevent members from uploading files larger than 10 MB and provide a clear error message.",
+            "acceptance_criteria": [
+              "A member attempting to upload a file larger than 10 MB receives an error response.",
+              "The error message clearly indicates that the file size exceeds the 10 MB limit.",
+              "The upload process is aborted and no file is stored."
+            ],
+            "dependencies": [],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": []
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-02",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                0,
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 0.9445,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        },
+        "language_fidelity": {
+          "expected_language": "en",
+          "cards": 2,
+          "score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 214
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 293
+            }
+          ]
+        },
+        "atomicity": {
+          "cards": 2,
+          "merged_cards": [],
+          "merged_card_count": 0,
+          "max_requirements_per_card": 1,
+          "score": 1.0
+        }
+      },
+      "historical_score": {
+        "case_id": "PRD-EN-02",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                0,
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 0.9445,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 1.0,
+    "testability": 0.9723,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "language_fidelity": 1.0,
+    "atomicity": 1.0,
+    "card_count_in_range": 2,
+    "card_count_in_range_rate": 1.0
+  },
+  "prompt_variant": "experimental",
+  "historical_aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 1.0,
+    "testability": 0.9723,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "card_count_in_range": 2,
+    "card_count_in_range_rate": 1.0
+  }
+}

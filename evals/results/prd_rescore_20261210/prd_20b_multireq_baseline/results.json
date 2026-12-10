@@ -1,0 +1,973 @@
+{
+  "evaluation": "prd-breakdown",
+  "mode": "rescore",
+  "label_status": "synthetic-unreviewed",
+  "generated_at": "2026-12-10T04:21:10+00:00",
+  "metadata": {
+    "dataset_path": "C:\\Users\\Asus\\Desktop\\cards-api\\evals\\prd_cases.jsonl",
+    "dataset_sha256": "dda763ceae7383e7192e4321c5641785c7d79b6030d0416e2072dd4cb5cc3006",
+    "model_id": "openai/gpt-oss-20b",
+    "python_version": "3.12.0",
+    "prompt_source": "prd_prompt.build_prd_messages",
+    "source_run": "prd_20b_multireq_baseline",
+    "source_dataset_sha256": "823e503f1dfbb91e1e275162337c9001712c2cb11d66fecf43392ab861f82179",
+    "scorer_version": "2.0",
+    "source_scorer_version": "unversioned (pre-2.0)",
+    "label_revision_status": "synthetic-unreviewed",
+    "revised_labels": {
+      "date": "2026-12-10",
+      "status": "synthetic-unreviewed",
+      "cases": {
+        "PRD-FA-04": "notification terminology aliases: Persian synonyms (اطلاع‌رسانی, اختصاص) and English translations",
+        "PRD-EN-06": "R3 aliases for invalid credentials, failed authentication and non-disclosure wording"
+      }
+    },
+    "rescored_at": "2026-12-10T04:21:10+00:00"
+  },
+  "config": {
+    "case_ids": [
+      "PRD-FA-04",
+      "PRD-EN-06"
+    ],
+    "cases": 2,
+    "repeats": 1,
+    "retries": 0,
+    "temperature": 0,
+    "max_completion_tokens": 8192,
+    "prompt_variant": "baseline"
+  },
+  "results": [
+    {
+      "case_id": "PRD-FA-04",
+      "language": "fa",
+      "category": "multi_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "1cf71783d224da5cfa02c62d836dd79b9727aacde15c12b2209cd809f4c1eb7d",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement email notification preference for card assignment",
+            "goal": "Allow users to enable or disable email notifications for card assignment.",
+            "acceptance_criteria": [
+              "User can toggle the assignment notification setting on or off via the UI.",
+              "The setting is persisted in the user profile.",
+              "The UI reflects the current state of the setting."
+            ],
+            "dependencies": [
+              "User preferences storage"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Implement email notification preference for new comments",
+            "goal": "Allow users to enable or disable email notifications for new comments.",
+            "acceptance_criteria": [
+              "User can toggle the comment notification setting on or off via the UI.",
+              "The setting is persisted in the user profile.",
+              "The UI reflects the current state of the setting."
+            ],
+            "dependencies": [
+              "User preferences storage"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Implement sending mode selection for email notifications",
+            "goal": "Allow users to choose between immediate or daily summary sending mode for notifications.",
+            "acceptance_criteria": [
+              "User can select the sending mode (immediate or daily summary) via the UI.",
+              "The selected mode is persisted in the user profile.",
+              "The UI displays the current mode selection."
+            ],
+            "dependencies": [
+              "User preferences storage"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Store email notification preferences in database",
+            "goal": "Persist user preferences for email notifications and sending mode.",
+            "acceptance_criteria": [
+              "Preferences are stored in the user profile table with fields for assignment notification, comment notification, and sending mode.",
+              "Retrieval of preferences returns the correct values for a given user."
+            ],
+            "dependencies": [],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Send immediate email notification for card assignment",
+            "goal": "Send an email immediately when a card is assigned if the user has enabled assignment notifications and selected immediate mode.",
+            "acceptance_criteria": [
+              "An email is sent to the assignee containing card details.",
+              "No email is sent if the assignment notification is disabled or the sending mode is daily summary."
+            ],
+            "dependencies": [
+              "Store email notification preferences in database"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Send immediate email notification for new comment",
+            "goal": "Send an email immediately when a new comment is added if the user has enabled comment notifications and selected immediate mode.",
+            "acceptance_criteria": [
+              "An email is sent to the commenter containing comment details.",
+              "No email is sent if the comment notification is disabled or the sending mode is daily summary."
+            ],
+            "dependencies": [
+              "Store email notification preferences in database"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Generate daily summary email for card assignments",
+            "goal": "Compile all card assignments for the day and send a summary email to users who selected daily mode.",
+            "acceptance_criteria": [
+              "A summary email is sent once per day containing a list of all assignments made that day.",
+              "Only users with daily mode selected for assignment notifications receive the email."
+            ],
+            "dependencies": [
+              "Store email notification preferences in database"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Generate daily summary email for new comments",
+            "goal": "Compile all new comments for the day and send a summary email to users who selected daily mode.",
+            "acceptance_criteria": [
+              "A summary email is sent once per day containing a list of all new comments made that day.",
+              "Only users with daily mode selected for comment notifications receive the email."
+            ],
+            "dependencies": [
+              "Store email notification preferences in database"
+            ],
+            "prd_section": "Page 2",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": [
+          "The exact format/content of the daily summary email is not specified.",
+          "It is unclear whether users can disable notifications entirely; the PRD only mentions enabling them.",
+          "UI details such as placement of toggles and mode selectors are not described."
+        ]
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-FA-04",
+        "language": "fa",
+        "category": "multi_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 8,
+          "min": 2,
+          "max": 4,
+          "in_range": false
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "covered": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                0,
+                3,
+                4,
+                6
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R2",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                1,
+                3,
+                5,
+                7
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R3",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                2,
+                4,
+                5
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 8,
+          "average_score": 0.9097,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 0.7778,
+              "criteria_count": 3,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.7778,
+              "criteria_count": 3,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 2,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 3,
+              "score": 0.8333,
+              "criteria_count": 2,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 4,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 5,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 6,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 7,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 8,
+          "attributed": 8,
+          "valid": 8,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        },
+        "language_fidelity": {
+          "expected_language": "fa",
+          "cards": 8,
+          "score": 0.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 252
+            },
+            {
+              "card_index": 1,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 243
+            },
+            {
+              "card_index": 2,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 261
+            },
+            {
+              "card_index": 3,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 267
+            },
+            {
+              "card_index": 4,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 281
+            },
+            {
+              "card_index": 5,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 278
+            },
+            {
+              "card_index": 6,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 266
+            },
+            {
+              "card_index": 7,
+              "score": 0.0,
+              "persian_letters": 0,
+              "latin_letters": 255
+            }
+          ]
+        },
+        "atomicity": {
+          "cards": 8,
+          "merged_cards": [
+            {
+              "card_index": 3,
+              "requirement_ids": [
+                "R1",
+                "R2"
+              ]
+            },
+            {
+              "card_index": 4,
+              "requirement_ids": [
+                "R1",
+                "R3"
+              ]
+            },
+            {
+              "card_index": 5,
+              "requirement_ids": [
+                "R2",
+                "R3"
+              ]
+            }
+          ],
+          "merged_card_count": 3,
+          "max_requirements_per_card": 2,
+          "score": 0.625
+        }
+      },
+      "historical_score": {
+        "case_id": "PRD-FA-04",
+        "language": "fa",
+        "category": "multi_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 8,
+          "min": 2,
+          "max": 4,
+          "in_range": false
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "covered": [],
+          "missing": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "coverage": 0.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [],
+              "covered": false
+            },
+            {
+              "requirement_id": "R2",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [],
+              "covered": false
+            },
+            {
+              "requirement_id": "R3",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [],
+              "covered": false
+            }
+          ]
+        },
+        "testability": {
+          "cards": 8,
+          "average_score": 0.9097,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 0.7778,
+              "criteria_count": 3,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.7778,
+              "criteria_count": 3,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 2,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 3,
+              "score": 0.8333,
+              "criteria_count": 2,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 4,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 5,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 6,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 7,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 8,
+          "attributed": 8,
+          "valid": 8,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    },
+    {
+      "case_id": "PRD-EN-06",
+      "language": "en",
+      "category": "multi_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "7c27099c901a7ffae5dff9f1354d6d9f448b824edeb94b6509dac9f8ccffbbda",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement user registration",
+            "goal": "Allow new users to create accounts with email and password.",
+            "acceptance_criteria": [
+              "Users can register with a valid email and password."
+            ],
+            "dependencies": [],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Implement user login",
+            "goal": "Authenticate registered users with email and password.",
+            "acceptance_criteria": [
+              "Users can log in with correct email and password.",
+              "Login fails when credentials are incorrect."
+            ],
+            "dependencies": [
+              "Implement user registration"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Display generic error message on failed login",
+            "goal": "Show error message without revealing email existence.",
+            "acceptance_criteria": [
+              "An error message is displayed on failed login attempts.",
+              "The error message is identical for wrong password and unregistered email.",
+              "The error message does not disclose whether the email exists."
+            ],
+            "dependencies": [
+              "Implement user login"
+            ],
+            "prd_section": "Page 1",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": []
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-06",
+        "language": "en",
+        "category": "multi_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 3,
+          "min": 2,
+          "max": 4,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "covered": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                0,
+                1
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R2",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R3",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                2
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 3,
+          "average_score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 1,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 2,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 3,
+          "attributed": 3,
+          "valid": 3,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        },
+        "language_fidelity": {
+          "expected_language": "en",
+          "cards": 3,
+          "score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 116
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 142
+            },
+            {
+              "card_index": 2,
+              "score": 1.0,
+              "persian_letters": 0,
+              "latin_letters": 244
+            }
+          ]
+        },
+        "atomicity": {
+          "cards": 3,
+          "merged_cards": [
+            {
+              "card_index": 1,
+              "requirement_ids": [
+                "R1",
+                "R2"
+              ]
+            }
+          ],
+          "merged_card_count": 1,
+          "max_requirements_per_card": 2,
+          "score": 0.6667
+        }
+      },
+      "historical_score": {
+        "case_id": "PRD-EN-06",
+        "language": "en",
+        "category": "multi_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 3,
+          "min": 2,
+          "max": 4,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "covered": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                0,
+                1,
+                2
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R2",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            },
+            {
+              "requirement_id": "R3",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                2
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 3,
+          "average_score": 1.0,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 1,
+              "testable_criteria": 1,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 1.0,
+              "criteria_count": 2,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 2,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 3,
+          "attributed": 3,
+          "valid": 3,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 1.0,
+    "testability": 0.9548,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "language_fidelity": 0.5,
+    "atomicity": 0.6459,
+    "card_count_in_range": 1,
+    "card_count_in_range_rate": 0.5
+  },
+  "prompt_variant": "baseline",
+  "historical_aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 0.5,
+    "testability": 0.9548,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "card_count_in_range": 1,
+    "card_count_in_range_rate": 0.5
+  }
+}

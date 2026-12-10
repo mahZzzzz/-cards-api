@@ -13,7 +13,13 @@ from __future__ import annotations
 import re
 import statistics
 import unicodedata
+from functools import lru_cache
 
+
+# Bumped whenever the scoring rules change. Saved result files record the
+# version that produced them, so two runs are never compared across versions
+# without re-scoring the older one first.
+SCORER_VERSION = "2.0"
 
 _PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
 _ARABIC_INDIC_DIGITS = "٠١٢٣٤٥٦٧٨٩"
@@ -156,6 +162,53 @@ _NORMALIZED_VAGUE = tuple(
     if term
 )
 
+_NUMERIC_TERM = re.compile(r"[0-9]+")
+_UNICODE_LETTER = r"\w"
+_LATIN_INFLECTION = r"(?:s|es|ed|d|ing|ion)?"
+
+
+@lru_cache(maxsize=2048)
+def _term_pattern(term: str, inflect: bool = False) -> re.Pattern | None:
+    """Compile ``term`` to a word-boundary pattern, or ``None`` when empty.
+
+    A match must begin a word, so ``can`` no longer matches ``scan`` and ``رد``
+    no longer matches ``بردارد``. A numeric term must also end a word, so
+    ``100`` no longer matches ``1000``.
+
+    Three tolerances are kept, because each one is required by real text:
+
+    - Unbounded suffix tolerance for non-Latin terms, where enclitics attach
+      without a space (``نظر`` in ``نظرات``, ``اعلان`` in ``اعلانها``).
+    - Unbounded suffix tolerance for keyword groups, which are shortened
+      stems (``login`` in ``logins``, ``admin`` in ``admins``).
+    - A closed set of Latin inflections for marker terms, so ``reject`` still
+      matches ``rejected`` and ``display`` matches ``displayed`` while ``show``
+      no longer matches ``showcase``.
+    """
+
+    normalized = normalize_text(term)
+
+    if not normalized:
+        return None
+
+    if _NUMERIC_TERM.fullmatch(normalized):
+        tail = rf"(?!{_UNICODE_LETTER})"
+    elif inflect and normalized.isascii():
+        tail = _LATIN_INFLECTION + rf"(?!{_UNICODE_LETTER})"
+    else:
+        tail = ""
+
+    return re.compile(
+        rf"(?<!{_UNICODE_LETTER}){re.escape(normalized)}{tail}"
+    )
+
+
+def _contains_term(text: str, term: str, inflect: bool = False) -> bool:
+    """Return ``True`` when ``term`` matches at a word boundary in ``text``."""
+
+    pattern = _term_pattern(term, inflect)
+    return pattern is not None and pattern.search(text) is not None
+
 
 def extract_page_numbers(prd_section: object) -> list[int]:
     """Return page numbers cited by ``prd_section``, preserving order.
@@ -213,10 +266,7 @@ def _card_text(card: dict) -> str:
 
 def _matches_groups(text: str, groups: list[list[str]]) -> bool:
     for group in groups:
-        if not any(
-            normalize_text(term) and normalize_text(term) in text
-            for term in group
-        ):
+        if not any(_contains_term(text, term) for term in group):
             return False
 
     return True
@@ -280,7 +330,10 @@ def _has_measurable(text: str) -> bool:
 def _criterion_is_testable(criterion: str) -> bool:
     text = normalize_text(criterion)
     return (
-        any(marker in text for marker in _NORMALIZED_MARKERS)
+        any(
+            _contains_term(text, marker, inflect=True)
+            for marker in _NORMALIZED_MARKERS
+        )
         or _has_measurable(text)
     )
 
@@ -477,6 +530,96 @@ def score_ambiguities(case: dict, ambiguities: list[str]) -> dict:
     }
 
 
+def _script_counts(text: str) -> tuple[int, int]:
+    """Return ``(persian_letters, latin_letters)`` in already-normalized text."""
+
+    persian = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    return persian, latin
+
+
+def score_language_fidelity(case: dict, cards: list[dict]) -> dict:
+    """Share of characters written in the script the PRD uses.
+
+    A Persian PRD answered in English scores ``0.0`` here while its requirement
+    coverage is judged separately. The metric never changes coverage: it records
+    the language defect that a lexical keyword match cannot see.
+    """
+
+    expected = "fa" if case.get("language") == "fa" else "en"
+    card_scores = []
+
+    for index, card in enumerate(cards):
+        persian, latin = _script_counts(_card_text(card))
+        total = persian + latin
+
+        if not total:
+            score = None
+        elif expected == "fa":
+            score = round(persian / total, 4)
+        else:
+            score = round(latin / total, 4)
+
+        card_scores.append({
+            "card_index": index,
+            "score": score,
+            "persian_letters": persian,
+            "latin_letters": latin,
+        })
+
+    scores = [
+        item["score"] for item in card_scores if item["score"] is not None
+    ]
+
+    return {
+        "expected_language": expected,
+        "cards": len(card_scores),
+        "score": round(statistics.fmean(scores), 4) if scores else None,
+        "card_scores": card_scores,
+    }
+
+
+def score_atomicity(case: dict, cards: list[dict]) -> dict:
+    """How many required requirements each card carries.
+
+    The split experiment asks for one independently testable requirement per
+    card. A card that satisfies two required requirements is reported as
+    merged, so the hypothesis has a measurable outcome that does not depend on
+    the card-count range.
+    """
+
+    merged_cards = []
+    max_per_card = 0
+
+    for index, card in enumerate(cards):
+        requirement_ids = [
+            match["requirement_id"]
+            for match in _requirement_matches(case, [card])
+            if match["must_have"] and match["covered"]
+        ]
+        max_per_card = max(max_per_card, len(requirement_ids))
+
+        if len(requirement_ids) > 1:
+            merged_cards.append({
+                "card_index": index,
+                "requirement_ids": requirement_ids,
+            })
+
+    card_count = len(cards)
+
+    return {
+        "cards": card_count,
+        "merged_cards": merged_cards,
+        "merged_card_count": len(merged_cards),
+        "max_requirements_per_card": max_per_card,
+        "score": (
+            round(1 - len(merged_cards) / card_count, 4)
+            if card_count
+            else None
+        ),
+    }
+
+
 def score_case(case: dict, candidate) -> dict:
     """Score one candidate breakdown against one labelled case."""
 
@@ -503,6 +646,8 @@ def score_case(case: dict, candidate) -> dict:
         "testability": score_testability(cards),
         "page_attribution": score_page_attribution(case, cards),
         "ambiguity": score_ambiguities(case, ambiguities),
+        "language_fidelity": score_language_fidelity(case, cards),
+        "atomicity": score_atomicity(case, cards),
     }
 
 
@@ -542,6 +687,14 @@ def summarize_scores(results: list[dict]) -> dict:
         ]),
         "ambiguity": _mean_defined([
             result["ambiguity"]["coverage"]
+            for result in results
+        ]),
+        "language_fidelity": _mean_defined([
+            result["language_fidelity"]["score"]
+            for result in results
+        ]),
+        "atomicity": _mean_defined([
+            result["atomicity"]["score"]
             for result in results
         ]),
         "card_count_in_range": in_range,

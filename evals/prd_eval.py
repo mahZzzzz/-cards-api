@@ -39,6 +39,7 @@ if str(ROOT) not in sys.path:
 
 
 from evals.prd_scoring import (  # noqa: E402
+    SCORER_VERSION,
     normalize_text,
     score_case,
     summarize_scores,
@@ -444,6 +445,51 @@ def dataset_sha256(path: str | Path = DEFAULT_DATASET) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _run_identity(result: dict, label: str) -> tuple[tuple[str, ...], str]:
+    """Return ``(case_ids, model_id)`` for one saved result file."""
+
+    if not isinstance(result, dict):
+        raise ValueError(f"{label} must be a results object")
+
+    config = result.get("config") or {}
+    metadata = result.get("metadata") or {}
+    case_ids = config.get("case_ids")
+    model_id = metadata.get("model_id")
+
+    if not isinstance(case_ids, list) or not case_ids:
+        raise ValueError(f"{label} is missing config.case_ids")
+
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError(f"{label} is missing metadata.model_id")
+
+    return tuple(case_ids), model_id
+
+
+def assert_comparable(first: dict, second: dict) -> None:
+    """Raise ``ValueError`` unless two runs form a paired comparison.
+
+    A paired comparison needs the same cases (so the scores are comparable) and
+    the same model (so the prompt variant is the only intended difference).
+    """
+
+    first_cases, first_model = _run_identity(first, "first result")
+    second_cases, second_model = _run_identity(second, "second result")
+
+    if set(first_cases) != set(second_cases):
+        raise ValueError(
+            "runs cover different case sets: "
+            + ", ".join(sorted(set(first_cases)))
+            + " vs "
+            + ", ".join(sorted(set(second_cases)))
+        )
+
+    if first_model != second_model:
+        raise ValueError(
+            "runs use different models: "
+            f"{first_model} vs {second_model}"
+        )
+
+
 def summarize_cases(cases: list[dict]) -> dict:
     languages = Counter(case["language"] for case in cases)
     categories = Counter(case["category"] for case in cases)
@@ -837,6 +883,7 @@ def run_evaluation(
             "dataset_sha256": dataset_sha256(dataset_path),
             "model_id": model_id,
             "python_version": platform.python_version(),
+            "scorer_version": SCORER_VERSION,
             "prompt_source": (
                 "prd_prompt.build_prd_messages"
                 if prompt_variant == "baseline"
