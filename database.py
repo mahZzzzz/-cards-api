@@ -75,6 +75,20 @@ def _get_counter(connection, name: str) -> int:
     return row["value"] if row is not None else 1
 
 
+# Public aliases used by app.cards.repository. The private names stay for
+# existing internal callers.
+bump_counter = _bump_counter
+get_counter = _get_counter
+
+
+def _repository():
+    """Import the cards repository lazily to avoid a circular import."""
+
+    from app.cards import repository
+
+    return repository
+
+
 def initialize_database():
     """Create database tables if they do not exist."""
 
@@ -160,160 +174,45 @@ def initialize_database():
 
 
 def create_card(card: dict):
-    """Insert a new card and advance the persistent card ID counter."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        with connection:
-            connection.execute(
-                """
-                INSERT INTO cards (
-                    id, title, description, status, assignee
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    card["id"],
-                    card["title"],
-                    card["description"],
-                    card["status"],
-                    card.get("assignee"),
-                ),
-            )
-            _bump_counter(
-                connection,
-                CARD_COUNTER,
-                card["id"] + 1,
-            )
-    finally:
-        connection.close()
+    return _repository().create_card(card)
 
 
 def save_card(card: dict):
-    """Insert or update a card in SQLite."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        with connection:
-            connection.execute(
-                """
-                INSERT INTO cards (
-                    id, title, description, status, assignee
-                )
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title,
-                    description = excluded.description,
-                    status = excluded.status,
-                    assignee = excluded.assignee
-                """,
-                (
-                    card["id"],
-                    card["title"],
-                    card["description"],
-                    card["status"],
-                    card.get("assignee"),
-                ),
-            )
-    finally:
-        connection.close()
+    return _repository().save_card(card)
 
 
 def load_cards():
-    """Load all saved cards from SQLite."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        rows = connection.execute(
-            "SELECT * FROM cards ORDER BY id"
-        ).fetchall()
-    finally:
-        connection.close()
-
-    return [dict(row) for row in rows]
+    return _repository().load_cards()
 
 
 def create_comment(comment: dict):
-    """Insert a new comment and advance the persistent comment ID counter."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        with connection:
-            connection.execute(
-                """
-                INSERT INTO comments (
-                    id, card_id, author, text
-                )
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    comment["id"],
-                    comment["card_id"],
-                    comment["author"],
-                    comment["text"],
-                ),
-            )
-            _bump_counter(
-                connection,
-                COMMENT_COUNTER,
-                comment["id"] + 1,
-            )
-    finally:
-        connection.close()
+    return _repository().create_comment(comment)
 
 
 def load_comments():
-    """Load all saved comments from SQLite."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        rows = connection.execute(
-            "SELECT * FROM comments ORDER BY id"
-        ).fetchall()
-    finally:
-        connection.close()
-
-    return [dict(row) for row in rows]
+    return _repository().load_comments()
 
 
 def delete_card(card_id: int) -> bool:
-    """Delete a card together with its comments in one transaction."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        with connection:
-            connection.execute(
-                "DELETE FROM comments WHERE card_id = ?",
-                (card_id,),
-            )
-            cursor = connection.execute(
-                "DELETE FROM cards WHERE id = ?",
-                (card_id,),
-            )
-    finally:
-        connection.close()
-
-    return cursor.rowcount > 0
+    return _repository().delete_card(card_id)
 
 
 def get_next_ids():
-    """Return the persisted next card and comment IDs."""
+    """Backward-compatible wrapper for the cards repository."""
 
-    connection = get_connection()
-
-    try:
-        return (
-            _get_counter(connection, CARD_COUNTER),
-            _get_counter(connection, COMMENT_COUNTER),
-        )
-    finally:
-        connection.close()
+    return _repository().get_next_ids()
 
 
 def create_user(
