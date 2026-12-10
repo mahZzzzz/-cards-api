@@ -1,7 +1,11 @@
 
+import os
 import sqlite3
+import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
 
@@ -14,9 +18,207 @@ LOGIN_ATTEMPT_MAX_ROWS = 10_000
 # Separate from login_attempts: AI quotas must never lock out logins.
 AI_USAGE_MAX_ROWS = 10_000
 
+# Database backend selection.
+#
+# SQLite remains the default and the only backend that can open a connection
+# in this step. DATABASE_URL is optional, validated when a connection is
+# requested, and never silently falls back to SQLite. PostgreSQL is validated
+# only; its driver and engine are introduced in a later migration step.
+
+SQLITE_BACKEND = "sqlite"
+POSTGRESQL_BACKEND = "postgresql"
+
+SUPPORTED_SQLITE_SCHEMES = frozenset({"sqlite"})
+SUPPORTED_POSTGRES_SCHEMES = frozenset(
+    {"postgres", "postgresql", "postgresql+psycopg"}
+)
+
+# Explicit opt-in for future PostgreSQL integration tests. Ordinary pytest
+# runs must never open a PostgreSQL connection by accident.
+ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
+
+
+class DatabaseConfigurationError(RuntimeError):
+    """The selected database configuration is invalid or unsupported."""
+
+
+class PostgresInTestsError(DatabaseConfigurationError):
+    """A pytest run tried to use the PostgreSQL backend."""
+
+
+class PostgresBackendUnavailable(DatabaseConfigurationError):
+    """PostgreSQL is configured but is not implemented in this step."""
+
+
+@dataclass(frozen=True)
+class DatabaseConfig:
+    """Validated backend selection for one connection attempt."""
+
+    backend: str
+    sqlite_path: Path | None = None
+    url: str | None = None
+
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - python-dotenv is a dependency
+    load_dotenv = None
+
+if load_dotenv is not None:
+    # Do not depend on llm.py being imported first: configuration must be
+    # available whichever module imports database first. Real environment
+    # variables take precedence over .env values.
+    load_dotenv()
+
+
+def _sqlite_config(path: Path) -> DatabaseConfig:
+    return DatabaseConfig(backend=SQLITE_BACKEND, sqlite_path=Path(path))
+
+
+def _require_hierarchical_url(raw: str, scheme: str) -> None:
+    if not raw.casefold().startswith(f"{scheme}://"):
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must use the form scheme://..., for example "
+            "sqlite:///cards.db or postgresql://user@host/database."
+        )
+
+
+def _parse_sqlite_url(parsed) -> DatabaseConfig:
+    if parsed.netloc:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must not include a host."
+        )
+
+    if parsed.query or parsed.fragment:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must not include query or fragment "
+            "parts."
+        )
+
+    path_text = unquote(parsed.path)
+
+    if path_text.startswith("/"):
+        # Follow the sqlite URL convention: sqlite:///cards.db is relative,
+        # sqlite:////var/lib/cards.db is absolute, and sqlite:///C:/cards.db
+        # is a Windows absolute path.
+        path_text = path_text[1:]
+
+    if not path_text:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must name a file path, for example "
+            "sqlite:///cards.db."
+        )
+
+    if path_text == ":memory:":
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must not select in-memory SQLite; this application "
+            "opens a new connection for every operation."
+        )
+
+    return _sqlite_config(Path(path_text))
+
+
+def _parse_postgres_url(raw: str, parsed) -> DatabaseConfig:
+    try:
+        parsed.port
+    except ValueError as error:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL has an invalid port."
+        ) from error
+
+    if not parsed.path.strip("/"):
+        raise DatabaseConfigurationError(
+            "DATABASE_URL PostgreSQL URLs must include a database name."
+        )
+
+    return DatabaseConfig(backend=POSTGRESQL_BACKEND, url=raw)
+
+
+def parse_database_url(value: str | None) -> DatabaseConfig:
+    """Validate DATABASE_URL and return the selected backend.
+
+    An unset or blank value selects SQLite at the current ``DB_PATH``. Invalid
+    or unsupported URLs raise instead of silently falling back to SQLite.
+    """
+
+    if value is None or not value.strip():
+        return _sqlite_config(DB_PATH)
+
+    raw = value.strip()
+
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as error:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL is not a valid URL."
+        ) from error
+
+    scheme = parsed.scheme.lower()
+
+    if not scheme:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must include a scheme, for example "
+            "sqlite:///cards.db or postgresql://user@host/database."
+        )
+
+    if scheme in SUPPORTED_SQLITE_SCHEMES:
+        _require_hierarchical_url(raw, scheme)
+        return _parse_sqlite_url(parsed)
+
+    if scheme in SUPPORTED_POSTGRES_SCHEMES:
+        _require_hierarchical_url(raw, scheme)
+        return _parse_postgres_url(raw, parsed)
+
+    raise DatabaseConfigurationError(
+        f"Unsupported DATABASE_URL scheme {parsed.scheme!r}. Supported "
+        "schemes are sqlite, postgres, postgresql and postgresql+psycopg."
+    )
+
+
+def get_database_config() -> DatabaseConfig:
+    """Resolve DATABASE_URL lazily so tests can patch ``DB_PATH``."""
+
+    return parse_database_url(os.environ.get("DATABASE_URL"))
+
+
+def _running_under_pytest() -> bool:
+    return (
+        "PYTEST_CURRENT_TEST" in os.environ
+        or "pytest" in sys.modules
+    )
+
+
+def _postgres_tests_allowed() -> bool:
+    value = os.environ.get(ALLOW_POSTGRES_IN_TESTS_ENV, "")
+    return value.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _ensure_postgres_allowed() -> None:
+    if _running_under_pytest() and not _postgres_tests_allowed():
+        raise PostgresInTestsError(
+            "Refusing to use a PostgreSQL DATABASE_URL during pytest. "
+            "Ordinary tests must run on isolated SQLite. Set "
+            f"{ALLOW_POSTGRES_IN_TESTS_ENV}=1 only for explicit PostgreSQL "
+            "integration tests."
+        )
+
 
 def get_connection():
-    connection = sqlite3.connect(DB_PATH)
+    config = get_database_config()
+
+    if config.backend == POSTGRESQL_BACKEND:
+        _ensure_postgres_allowed()
+
+        # Configuration is validated, but connecting is deliberately not
+        # implemented yet: no PostgreSQL driver is installed in this step.
+        raise PostgresBackendUnavailable(
+            "DATABASE_URL selects PostgreSQL, but the PostgreSQL backend is "
+            "not implemented yet. This step only validates configuration; "
+            "install SQLAlchemy and psycopg in a later step before "
+            "connecting."
+        )
+
+    connection = sqlite3.connect(config.sqlite_path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
