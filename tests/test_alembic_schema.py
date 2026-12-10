@@ -230,14 +230,16 @@ def test_migration_requires_an_explicit_url(tmp_path):
         command.upgrade(config, "head")
 
 
-def test_migration_rejects_postgresql_before_connecting(tmp_path):
+def test_online_postgresql_migration_is_disabled_before_connecting(
+    tmp_path,
+):
     config = alembic_config(tmp_path / "unused.db")
     config.set_main_option(
         "sqlalchemy.url",
         "postgresql://user:secret@localhost/cards",
     )
 
-    with pytest.raises(RuntimeError, match="SQLite"):
+    with pytest.raises(RuntimeError, match="Online PostgreSQL"):
         command.upgrade(config, "head")
 
 

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from app.sql import execute as execute_sql
+from app.sql import backend_for, execute as execute_sql
 
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
 
@@ -211,13 +211,14 @@ def get_connection():
     if config.backend == POSTGRESQL_BACKEND:
         _ensure_postgres_allowed()
 
-        # Configuration is validated, but connecting is deliberately not
-        # implemented yet: no PostgreSQL driver is installed in this step.
+        # SQL paths are dialect-aware, but runtime connections stay disabled
+        # until concurrency handling and an online PostgreSQL verification
+        # exist. A driver and server are not available in this step.
         raise PostgresBackendUnavailable(
-            "DATABASE_URL selects PostgreSQL, but the PostgreSQL backend is "
-            "not implemented yet. This step only validates configuration; "
-            "install SQLAlchemy and psycopg in a later step before "
-            "connecting."
+            "DATABASE_URL selects PostgreSQL, but runtime PostgreSQL "
+            "connections are disabled in this step. SQL dialect compatibility "
+            "and offline migration generation are available; concurrency and "
+            "online verification are later steps."
         )
 
     connection = sqlite3.connect(config.sqlite_path)
@@ -436,23 +437,37 @@ def create_user(
     """Insert an authentication user and return its ID."""
 
     connection = get_connection()
+    backend = backend_for(connection)
+
+    sql = """
+        INSERT INTO users (
+            username, password_hash, role, created_at
+        )
+        VALUES (?, ?, ?, ?)
+    """
+
+    if backend == POSTGRESQL_BACKEND:
+        # psycopg has no cursor.lastrowid; ask PostgreSQL to return the value.
+        sql += " RETURNING id"
+
+    user_id = None
 
     try:
         with connection:
             cursor = execute_sql(
                 connection,
-                """
-                INSERT INTO users (
-                    username, password_hash, role, created_at
-                )
-                VALUES (?, ?, ?, ?)
-                """,
+                sql,
                 (username, password_hash, role, created_at),
             )
+
+            if backend == POSTGRESQL_BACKEND:
+                user_id = cursor.fetchone()[0]
+            else:
+                user_id = cursor.lastrowid
     finally:
         connection.close()
 
-    return cursor.lastrowid
+    return user_id
 
 
 def get_user_by_username(username: str):
@@ -754,10 +769,14 @@ def consume_ai_quotas(
     longest_window = max(window for _, _, window in quotas)
 
     connection = get_connection()
+    backend = backend_for(connection)
 
     try:
-        # Serialize the read/check/write sequence across processes.
-        execute_sql(connection, "BEGIN IMMEDIATE")
+        if backend != POSTGRESQL_BACKEND:
+            # Serialize the read/check/write sequence across SQLite
+            # processes. PostgreSQL starts a transaction implicitly on the
+            # first statement; its locking strategy is handled separately.
+            execute_sql(connection, "BEGIN IMMEDIATE")
 
         # Expire stale windows and cap the table under abuse.
         execute_sql(
@@ -772,19 +791,35 @@ def consume_ai_quotas(
         ).fetchone()[0]
 
         if total > AI_USAGE_MAX_ROWS:
-            execute_sql(
-                connection,
-                """
-                DELETE FROM ai_usage
-                WHERE rowid IN (
-                    SELECT rowid
-                    FROM ai_usage
-                    ORDER BY window_started_at, user_id, route
-                    LIMIT ?
+            if backend == POSTGRESQL_BACKEND:
+                # rowid is SQLite-only. Prune by the composite primary key.
+                execute_sql(
+                    connection,
+                    """
+                    DELETE FROM ai_usage
+                    WHERE (user_id, route) IN (
+                        SELECT user_id, route
+                        FROM ai_usage
+                        ORDER BY window_started_at, user_id, route
+                        LIMIT ?
+                    )
+                    """,
+                    (total - AI_USAGE_MAX_ROWS,),
                 )
-                """,
-                (total - AI_USAGE_MAX_ROWS,),
-            )
+            else:
+                execute_sql(
+                    connection,
+                    """
+                    DELETE FROM ai_usage
+                    WHERE rowid IN (
+                        SELECT rowid
+                        FROM ai_usage
+                        ORDER BY window_started_at, user_id, route
+                        LIMIT ?
+                    )
+                    """,
+                    (total - AI_USAGE_MAX_ROWS,),
+                )
 
         decisions = []
         retry_after = 0

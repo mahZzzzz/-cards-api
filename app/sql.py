@@ -23,7 +23,7 @@ POSTGRESQL_BACKEND = "postgresql"
 _NO_PARAMS = object()
 
 
-def _infer_backend(connection) -> str:
+def backend_for(connection) -> str:
     """Return the backend implied by a connection object.
 
     Native SQLite connections are detected explicitly. A future PostgreSQL
@@ -77,7 +77,7 @@ def execute(
     percent signs when parameters are supplied.
     """
 
-    resolved_backend = backend or _infer_backend(connection)
+    resolved_backend = backend or backend_for(connection)
     has_params = params is not _NO_PARAMS and params is not None
 
     if resolved_backend == SQLITE_BACKEND:
