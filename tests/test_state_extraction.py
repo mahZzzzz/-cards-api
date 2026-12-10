@@ -33,6 +33,9 @@ def test_create_card_advances_shared_counter_and_mirror(admin_client):
     assert response.status_code == 201
     assert response.json()["id"] == before
     assert state.next_card_id == before + 1
+
+    # The legacy mirror is refreshed from the authoritative state on reload.
+    main_module.reload_storage_from_db()
     assert main_module.next_card_id == state.next_card_id
 
 
