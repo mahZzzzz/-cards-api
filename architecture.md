@@ -4,20 +4,29 @@ Project: FastAPI + SQLite Cards Board with Board Assistant, PRD preview, and a
 vanilla-JS frontend.
 
 **Document status:** revised against the current tree after milestones M-1
-through M-12, the instructor findings N-1 through N-4, and the N-7
-documentation alignment. The six product policies reviewed in N-7 are recorded
-as confirmed in `spec.md` and in §7 and §14 below. Everything labelled
-*Implemented* below exists in the code cited. Anything labelled *Proposed* is a
-recommendation and is **not** implemented. `spec.md` remains the behaviour
-contract; the N-7 alignment changed its decision record, not its behavioural
-rules.
+through M-12, the instructor findings N-1 through N-4, the N-7 documentation
+alignment, and the PostgreSQL/Alembic preparation work on
+`feature/postgresql-alembic`. Cards now follows the Router → Service →
+Repository structure recorded in
+`docs/adr/0001-router-service-repository.md`; Comments, PRD and Assistant are
+only partly extracted. PostgreSQL preparation is implemented as described in
+§4 and §16, but live PostgreSQL runtime integration, real data migration and
+production cutover are **not** verified or complete. The six product policies
+reviewed in N-7 are recorded as confirmed in `spec.md` and in §7 and §14
+below. Everything labelled *Implemented* below exists in the code cited.
+Anything labelled *Proposed* or *planned* is a recommendation and is **not**
+implemented. `spec.md` remains the behaviour contract; the N-7 alignment
+changed its decision record, not its behavioural rules.
 
-**Basis:** `app/main.py`, `app/auth.py`, `app/security_logging.py`,
-`app/models.py`, `database.py`, `importer.py`, `prd_service.py`,
-`assistant_service.py`, `llm.py`, `embeddings.py`, `schemas.py`,
-`frontend/app.js`, `frontend/index.html`, `scripts/`, `requirements.txt`,
-`pytest.ini`, `tests/`, `.github/workflows/tests.yml`,
-`README.md`, `.gitignore`.
+**Basis:** `app/main.py`, `app/cards/router.py`, `app/cards/service.py`,
+`app/cards/repository.py`, `app/state.py`, `app/sql.py`,
+`app/postgres_adapter.py`, `app/data_migration/`, `app/auth.py`,
+`app/security_logging.py`, `app/models.py`, `database.py`, `migrations/`,
+`alembic.ini`, `importer.py`, `prd_service.py`, `assistant_service.py`,
+`llm.py`, `embeddings.py`, `schemas.py`, `frontend/app.js`,
+`frontend/index.html`, `scripts/`, `requirements.txt`, `pytest.ini`, `tests/`,
+`.github/workflows/tests.yml`, `docs/adr/0001-router-service-repository.md`,
+`docs/sqlite-to-postgres-data-migration.md`, `README.md`, `.gitignore`.
 
 **Legends.** Status: *Implemented* (control present in code and exercised by a
 named test), *Partial* (control present with a known limitation), *Open* (no
@@ -29,18 +38,22 @@ every fix; a green test suite is never by itself evidence of complete coverage.
 
 ## 1. Executive summary
 
-The system is a layered monolith: a FastAPI HTTP layer, Pydantic request/response
-models, function-style service modules, and a SQLite store fronted by an
-in-memory cache. Authentication, role-based authorization, scrypt password
-hashing, opaque bearer-token sessions, login lockouts, per-user AI quotas,
-structured security audit events, security headers, environment separation and
-CI dependency auditing are all implemented.
+The system is a layered monolith with one extracted vertical slice. Cards uses
+the Router → Service → Repository structure from ADR 0001
+(`app/cards/router.py`, `service.py`, `repository.py`); authentication,
+comments, PRD preview and the assistant keep the earlier function-style layout.
+Pydantic request/response models define contracts, and SQLite is fronted by a
+single-process in-memory cache (`app/state.py`). Authentication, role-based
+authorization, scrypt password hashing, opaque bearer-token sessions, login
+lockouts, per-user AI quotas, structured security audit events, security
+headers, environment separation and CI dependency auditing are all implemented.
 
 The material residual risks are: authorization is role-only with no per-card
 ownership (confirmed by N-7 decision 1); transport is plain HTTP and SQLite is
-unencrypted on the local disk; the in-memory cache and ID counters assume a
-single API process; and audit events are emitted but not shipped, retained or
-alerted on.
+unencrypted on the local disk; the in-memory cache assumes a single API
+process; audit events are emitted but not shipped, retained or alerted on; and
+PostgreSQL preparation exists without a verified runtime integration, real data
+migration or production cutover.
 
 ---
 
@@ -48,11 +61,19 @@ alerted on.
 
 | Module | Responsibility | Key references |
 |---|---|---|
-| `app/main.py` | App factory, environment selection, middleware, CORS, routes, quotas | `create_app` 129-169, headers 85-95/142-155, routes 230-631 |
+| `app/main.py` | App factory, environment selection, middleware, CORS, lifespan, auth/Cards router wiring, remaining comment/PRD/assistant routes, AI quota helper, compatibility aliases | `create_app`, `lifespan`, `initialize_storage`, `reload_storage_from_db`, `_enforce_ai_quota`, `SECURITY_HEADERS` |
+| `app/cards/router.py` | Five `/cards` HTTP endpoints; auth dependencies; audit events; domain-error mapping | `router`, `create_card`, `read_card`, `update_card`, `delete_card` |
+| `app/cards/service.py` | Card create/list/get/update/delete rules, status transitions, null-field checks, persist-before-cache ordering | `create_card`, `update_card`, `delete_card`, `CardNotFound`, `IllegalTransition`, `NullFieldError` |
+| `app/cards/repository.py` | Card/comment SQL, atomic counter allocation, cascade delete | `create_card`, `save_card`, `delete_card`, `database.allocate_counter` |
+| `app/state.py` | Single-process in-memory `cards`/`comments` cache, ID mirrors, hydration from SQLite | `cards`, `comments`, `next_card_id`, `next_comment_id`, `reload` |
+| `app/sql.py` | Dialect-neutral SQL execution seam; `?` placeholders translated to `%s` for PostgreSQL | `execute`, `translate_placeholders`, `backend_for` |
+| `app/postgres_adapter.py` | Dormant PostgreSQL DB-API and row adapter preparation; not wired into `get_connection` | `PostgresConnection`, `Row`, `Cursor` |
+| `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
+| `migrations/`, `alembic.ini` | Alembic baseline `0001_initial`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial` |
+| `database.py` | Connection factory and backend selection, schema bootstrap, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `consume_ai_quotas` |
 | `app/auth.py` | Password hashing, token issue/verify, login/logout, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
 | `app/models.py` | Pydantic contracts, status enum, transition table, text validation | 6-21, 51-84, 96-138 |
 | `app/security_logging.py` | Structured, bounded audit events | 1-94 |
-| `database.py` | SQLite schema, card/comment CRUD, users, sessions, login attempts, AI quotas | 6, 78-159, 162-302, 319-405, 408-483, 486-611, 614-716 |
 | `importer.py` | PDF page/text extraction, OCR via Tesseract, processing limits | 10-12, 55-70, 88-137, 140-220 |
 | `prd_service.py` | PRD text → validated `Breakdown` proposals | 26-56 |
 | `assistant_service.py` | Read-only board tools, proposal construction, tool budget | tool loop and proposal paths |
@@ -61,12 +82,18 @@ alerted on.
 | `frontend/app.js`, `frontend/index.html` | Static SPA: auth screen, board, confirm/cancel proposal UI | `app.js:2`, 19-47, 103-148, 1190-1235 |
 | `scripts/` | Manual operator checks (`check_*.py`), outside the automated suite; each is inert on import and guarded by `if __name__ == "__main__"` | `README.md` — Manual Checks |
 
-**Layering.** HTTP routes in `app/main.py` and `app/auth.py` → Pydantic
-validation in `app/models.py` → pure service functions (`prd_service.py`,
-`assistant_service.py`) → persistence helpers in `database.py`. There is no
-repository/service class layer and no dependency-injection container; modules
-share module-level state (`cards`, `comments`, counters) rather than a store
-object.
+**Layering.** Cards is the only extracted vertical slice:
+`app/cards/router.py` (HTTP transport) → `app/cards/service.py` (workflow
+rules) → `app/cards/repository.py` (feature SQL and atomic counter
+allocation) → `database.py` (connection factory and schema). `ADR 0001`
+records its responsibilities and the strictly downward import direction; only
+that slice is covered so far. Comment routes still live in `app/main.py` but
+call comment SQL in `app/cards/repository.py`; auth, PRD and assistant keep
+their earlier function-style layout (`app/auth.py`, `prd_service.py`,
+`assistant_service.py`) and call `database.py` directly where needed. There is
+no dependency-injection container. Cards reads come from module-level state in
+`app/state.py`, and `app/main.py` exposes compatibility aliases over the same
+objects.
 
 **Frontend boundary.** The frontend is a separate static app that was not moved
 into the API. It targets `http://127.0.0.1:8000` (`frontend/app.js:2`), keeps
@@ -80,55 +107,113 @@ CORS exists only to constrain which browser origins may call the API.
 ## 3. Runtime and deployment context
 
 - `APP_ENV` is validated at startup and fails fast on unknown values
-  (`app/main.py:98-115`); supported values are `development`, `test`,
+  (`app/main.py:get_environment`); supported values are `development`, `test`,
   `production`.
-- Swagger/Redoc/OpenAPI are disabled in production (`118-126`).
+- Swagger/Redoc/OpenAPI are disabled in production (`_docs_settings`).
 - The documented local command is `uvicorn app.main:app --reload`
   (`README.md`), which binds to `127.0.0.1` by default.
 - Startup creates the schema, bootstraps the first admin and hydrates the cache
-  (`74-77`, `222-227`).
+  (`lifespan` → `initialize_storage` → `database.initialize_database`,
+  `ensure_bootstrap_admin`, `reload_storage_from_db`). Alembic is
+  operator-invoked and is not run at startup.
 
 ---
 
 ## 4. Data storage and persistence
 
-SQLite database `cards.db` next to the application (`database.py:6`). Tables:
-`cards`, `comments`, `counters`, `users`, `sessions`, `login_attempts`,
-`ai_usage` (`78-152`). Foreign keys are enabled per connection (`18-22`);
-`comments.card_id` references `cards.id`. Card and comment ID counters are
-persisted so deleted IDs are never reused (`database.py:25-75`, `162-266`;
-`spec.md`); counters self-heal from the maximum stored ID on startup
-(`154-157`).
+SQLite is the only runtime database: `cards.db` next to the application
+(`database.DB_PATH`), optionally overridden by a `sqlite:` `DATABASE_URL`.
+Tables: `cards`, `comments`, `counters`, `users`, `sessions`,
+`login_attempts`, `ai_usage` (`initialize_database`). Foreign keys are enabled
+per SQLite connection (`_configure_connection`); `comments.card_id` references
+`cards.id`. Card and comment IDs are allocated from the persisted `counters`
+table inside the inserting transaction (`database.allocate_counter` used by
+`app/cards/repository.py`), so deleted IDs are never reused and a failed
+insert rolls the allocation back (`spec.md`); counters self-heal from the
+maximum stored ID on startup (`_seed_counter`).
 
 Card deletes remove comments and the card in one transaction
-(`database.py:284-302`), and the API persists before mutating the cache
-(`app/main.py:320-329`).
+(`app/cards/repository.delete_card`), and the service persists before mutating
+the cache (`service.update_card`, `service.delete_card`; the comment route in
+`app/main.py` follows the same order).
 
 Tests use an autouse fixture that repoints `database.DB_PATH` at a temporary
 file, re-initializes the schema and reloads the cache, so the real `cards.db`
-is never touched (`tests/conftest.py:14-39`).
+is never touched (`tests/conftest.py`).
+
+**PostgreSQL preparation — implemented, runtime disabled.** The repository now
+contains the preparation work described in §16, without a live PostgreSQL
+path:
+
+- `database.parse_database_url` accepts `sqlite`, `postgres`, `postgresql` and
+  `postgresql+psycopg` URLs, defaults to SQLite when `DATABASE_URL` is unset or
+  blank, and raises on invalid or unsupported values instead of silently
+  falling back (`DatabaseConfigurationError`).
+- `database.get_connection` refuses a PostgreSQL selection with
+  `PostgresBackendUnavailable`. During pytest it also refuses PostgreSQL unless
+  `DATABASE_ALLOW_POSTGRES_IN_TESTS` is explicitly set, so ordinary runs stay on
+  isolated SQLite.
+- `app/sql.py` is the single execution seam: native SQLite connections are
+  passed through unchanged, while a future PostgreSQL connection receives `%s`
+  placeholders and escaped `%` characters. `app/postgres_adapter.py` provides a
+  dormant DB-API/row adapter and is not imported by `get_connection`.
+- The Alembic baseline `0001_initial` reproduces the legacy seven-table schema
+  for SQLite online migrations and for PostgreSQL offline SQL generation.
+  `migrations/env.py` refuses the project's real `cards.db`, and online
+  PostgreSQL migrations remain disabled.
+- PostgreSQL-specific SQL branches exist for `RETURNING id` on user inserts,
+  advisory-lock quota serialization and composite-key quota pruning. They are
+  exercised with fakes, not a server.
+- `python -m app.data_migration` is an explicitly invoked, offline-tested
+  SQLite → PostgreSQL copy command with a read-only source, empty-target checks,
+  one transaction, counter/ID continuity and verification. It never runs during
+  startup and refuses the real `cards.db`; see
+  `docs/sqlite-to-postgres-data-migration.md`.
+
+This preparation does **not** establish runtime PostgreSQL integration. No live
+PostgreSQL connection, online PostgreSQL Alembic migration, real data migration
+or production cutover has been verified or completed.
 
 ---
 
 ## 5. Cache / write-through behaviour and the single-worker limitation
 
-- Reads are served from module-level dictionaries `cards` and `comments`
-  (`app/main.py:178-197`), not from SQLite.
-- Writes go to SQLite first and then to the cache; startup calls
-  `reload_storage_from_db()` (`200-227`).
-- `next_card_id` / `next_comment_id` are process-local globals seeded from the
-  `counters` table (`219`).
+- Reads are served from module-level dictionaries `cards` and `comments` in
+  `app/state.py`, not from SQLite. `app/main.py` re-exports the same objects as
+  compatibility aliases.
+- Writes go to SQLite first and then to the cache; the Cards service owns its
+  mutations (`app/cards/service.py`), while the comment routes in
+  `app/main.py` still update `app/state.py` directly. Startup calls
+  `state.reload()` through `reload_storage_from_db()`.
+- `state.next_card_id` / `state.next_comment_id` are process-local mirrors
+  exposed for payload compatibility. The authoritative allocation happens in
+  the `counters` table inside the insert transaction
+  (`database.allocate_counter`); the service and the comment route advance the
+  mirrors only after the write succeeds.
 
-**Limitation.** Correctness depends on one API process. Two workers would each
-hold their own cache and counters; IDs could collide and a mutation made in one
-worker would be invisible to the other until restart. There is no cache
-invalidation, no cross-process locking around ID allocation, and no
-`--workers` guidance in the documentation. Only AI-quota accounting is
-transactionally serialized, via `BEGIN IMMEDIATE` (`database.py:630-634`).
+**Limitation.** Cache correctness still depends on one API process. Two workers
+would each hold their own cache, and a mutation made in one worker would be
+invisible to the other until restart. There is no cache invalidation and no
+cross-process cache lock. The counter collision risk is addressed: allocation
+is atomic in SQLite (`RETURNING`, or increment-and-read under `BEGIN IMMEDIATE`
+on older SQLite), but a multi-worker deployment would still serve stale reads
+and stale counter mirrors. AI-quota accounting is separately serialized in one
+`BEGIN IMMEDIATE` transaction on SQLite (`consume_ai_quotas`), login failures
+use an atomic UPSERT (`record_login_failure`), and the dormant PostgreSQL path
+uses `pg_advisory_xact_lock` instead.
+
+**Compatibility layer.** `database.py` keeps wrappers (`create_card`,
+`save_card`, `load_cards`, `create_comment`, `load_comments`, `delete_card`,
+`get_next_ids`) that import and delegate to `app/cards/repository.py` lazily, so
+`database.DB_PATH` monkeypatching keeps working. `app/main.py` exposes `cards`
+and `comments` bound to the same objects as `app/state.py`, the
+`card_comments`/`comment_store`/`comments_store` aliases, and the
+`next_card_id`/`next_comment_id` mirrors. These are compatibility surfaces, not
+a second source of truth; `app/state.py` owns the cache and mirrors.
 
 *Proposed (not implemented):* either document the single-worker constraint
-explicitly, or make reads DB-backed and allocate IDs inside the insert
-transaction.
+explicitly, or make reads DB-backed. ADR 0001 keeps the cache as an explicitly
+temporary step and defers its removal; that cleanup remains open.
 
 ---
 
@@ -198,10 +283,11 @@ server-side token rotation.
 ## 7. Authorization
 
 Every card, comment, PRD and assistant route requires authentication, except
-`GET /` and `GET /health` (`app/main.py:230-237`).
+`GET /` and `GET /health` (`app/main.py:root`, `health_check`).
 
 - `require_admin` guards `DELETE /cards/{card_id}` and returns `403` with an
-  `authz.denied` audit event (`app/auth.py:302-324`, `app/main.py:303`).
+  `authz.denied` audit event (`app/auth.py:require_admin`,
+  `app/cards/router.delete_card`).
 - All other routes accept any authenticated role (`get_current_user`).
 
 **Decision:** coarse role-based access control (RBAC) only. The board is
@@ -251,20 +337,22 @@ stored or returned cards (`tests/test_persian_search.py`).
 
 Resource limits:
 
-- PDF upload capped at 10 MB with a bounded read (`app/main.py:472-489`), `.pdf`
-  extension check and `%PDF-` magic-byte check (`474-495`).
+- PDF upload capped at 10 MB with a bounded read (`app/main.py:preview_prd`),
+  `.pdf` extension check and `%PDF-` magic-byte check.
 - Page limits: 50 pages text, 20 pages OCR (`importer.py:10-11`); page count is
-  checked before rendering (`app/main.py:501-523`).
+  checked before rendering (`app/main.py:preview_prd`).
 - Extracted text capped at 50 000 characters (`importer.py:12`, `81-85`;
   defence-in-depth re-check in `prd_service.py:50-56`).
 - Encrypted PDFs rejected (`importer.py:107-108`).
 - Tesseract invoked with a fixed argument list, no shell, 120-second timeout
   (`importer.py:169-201`).
 - Inquiry limits: assistant 10 requests/60 s, PRD preview 5/hour, OCR preview
-  3/hour (`app/main.py:47-51`). OCR charges both quotas atomically (`525-540`).
+  3/hour (`app/main.py:ASSISTANT_RATE_LIMIT`, `PRD_RATE_LIMIT`,
+  `PRD_OCR_RATE_LIMIT`). OCR charges both quotas atomically in
+  `app/main.py:preview_prd`.
 - Quota state lives in `ai_usage`, is checked and incremented in one
-  `BEGIN IMMEDIATE` transaction that rolls back on rejection, and is capped at
-  10 000 rows (`database.py:614-716`).
+  transaction that rolls back on rejection (`consume_ai_quotas`), and is capped
+  at 10 000 rows (`AI_USAGE_MAX_ROWS`).
 
 ---
 
@@ -389,7 +477,7 @@ because the suite is green.
 | **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | Every statement in `database.py` uses `?` binds; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads are written to one fixed temp filename; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); N-4 `_INVISIBLE_TEXT_CHARS` rejects filler-only input; SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`, `app/models.py:_has_meaningful_text`; `tests/test_blank_text_validation.py`, `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); `database._seed_counter` interpolates a table name through an f-string (internal constants only, but undocumented); Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
 | **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; N-3 removes free username spraying; N-4 quarantines operator scripts | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
-| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; `initialize_database` only creates missing tables — no migrations or startup integrity check; no documented backup/restore |
+| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — the Alembic baseline is operator-invoked and there is no schema-revision check or startup integrity check; no documented backup/restore |
 | **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion and both AI `503` paths | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; card create/update, comment creation and AI `429` quota rejections are unaudited; no traceback is ever recorded (`logger.exception` unused); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py` | Still open: three `detail=str(error)` responses in `preview_prd` can leak parser wording; no `@app.exception_handler` or catch-all, so a missing `GROQ_API_KEY` (`KeyError`) on `/prd/preview` or a SQLite `OperationalError` yields a bare `500` without security headers and without an audit event; `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
@@ -431,8 +519,9 @@ budget exhaustion no proposal is returned.
 3. **Frontend hardening belongs to the host.** The static frontend is not served
    by the API, so API headers and CSP do not protect it. Any production host
    must supply its own CSP, HSTS and cache policy.
-4. **Single-process cache and counters.** See §5. Multi-worker deployment would
-   corrupt ID allocation and serve stale data.
+4. **Single-process cache.** See §5. Multi-worker deployment would serve stale
+   data because there is no cache invalidation; ID allocation itself is now
+   atomic in SQLite, but the per-process counter mirrors can still go stale.
 5. **Quota locality.** AI quotas are correct per SQLite transaction on one host;
    they are not distributed, and the row cap evicts the oldest windows first.
 6. **Operational logging.** Audit events are configured at startup and
@@ -454,20 +543,26 @@ budget exhaustion no proposal is returned.
     `str(error)`, and with no `@app.exception_handler` an unexpected `KeyError`
     or SQLite error becomes a bare `500` without security headers or an audit
     event.
+11. **PostgreSQL readiness is unverified.** Configuration, dialect-compatible
+    SQL, the Alembic baseline, concurrency SQL branches and the offline migration
+    command exist, but no live PostgreSQL server/driver connection, online
+    PostgreSQL migration, real data migration or production cutover has been
+    completed or verified. SQLite remains the production database.
 
 ---
 
 ## 14. Architecture decision inventory
 
-**Implemented decisions** (observed in code; none is recorded in a formal ADR
-file).
+**Implemented decisions** (observed in code; ADR 0001 records the Cards slice
+and its PostgreSQL direction, while the remaining decisions below have no
+separate ADR file).
 
 | ID | Decision | Consequence |
 |---|---|---|
-| AD-01 | Layered monolith with function-style modules, no DI container | Small codebase, easy to read; module-level state is implicit coupling |
-| AD-02 | SQLite as the single runtime store, file-based, no ORM | Zero-ops persistence; limited concurrency; Alembic now owns the baseline schema, but startup still only creates missing tables |
+| AD-01 | Layered monolith with function-style modules; Cards extracted to a per-feature Router → Service → Repository slice; no DI container | Clear Cards boundaries; the rest of the code keeps the legacy layout (ADR 0001) |
+| AD-02 | SQLite as the single runtime store, file-based, no ORM; Alembic baseline `0001_initial` owns schema history, but startup still only calls `initialize_database` | Zero-ops persistence; limited concurrency; no runtime PostgreSQL or migration-at-startup |
 | AD-03 | In-memory cache with SQLite write-through | Fast reads; single-worker constraint (§5) |
-| AD-04 | Persisted ID counters, no reuse | Stable IDs across restarts and deletes |
+| AD-04 | Persisted ID counters with atomic in-transaction allocation, no reuse | Stable IDs across restarts, deletes and concurrent writers; cache mirrors remain per-process |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
 | AD-06 | stdlib `scrypt` instead of a password-hashing library | No extra dependency; parameters maintained by hand |
 | AD-07 | Coarse RBAC (`admin`/`member`), shared board | Simple model; no per-card ownership |
@@ -476,30 +571,32 @@ file).
 | AD-10 | AI output restricted to validated proposals requiring confirmation | Model cannot mutate state directly |
 | AD-11 | PDF processing bounded by size, pages, characters and OCR timeout | Bounds parser cost; Tesseract still an external dependency |
 | AD-12 | Frontend kept as a separate static client using header auth | No CSRF surface; host must supply its own headers |
+| AD-13 | Cards vertical slice with domain errors in the service and HTTP mapping in the router | Testable rules and pinned OpenAPI contract; new endpoints must repeat the mapping (ADR 0001) |
+| AD-14 | PostgreSQL prepared behind disabled seams: validated `DATABASE_URL`, dialect-neutral SQL, Alembic baseline, offline data-migration tooling | SQLite remains production; no live PostgreSQL verification, real data migration or cutover |
 
 **Confirmed product decisions (N-7).** These are approved baseline policies,
 not proposals, and each matches the running code cited.
 
 | ID | Confirmed policy | Where enforced |
 |---|---|---|
-| N7-1 | `assignee` is descriptive free text; cards record no creator or owner; editing is board-wide | `app/models.py:CardCreate`/`CardUpdate`, the `cards` schema in `database.initialize_database`, `app/main.py:update_card` |
-| N7-2 | `member` may create, read, update, move, assign, and comment; only `admin` deletes | `app/auth.py:get_current_user`/`require_admin`, route dependencies in `app/main.py` |
-| N7-3 | One-way workflow; backward and post-`done` transitions remain forbidden | `app/models.py:ALLOWED_TRANSITIONS`, `app/main.py:update_card`, `assistant_service.py:_build_move_card_proposal` |
+| N7-1 | `assignee` is descriptive free text; cards record no creator or owner; editing is board-wide | `app/models.py:CardCreate`/`CardUpdate`, the `cards` schema in `database.initialize_database`, `app/cards/service.update_card` |
+| N7-2 | `member` may create, read, update, move, assign, and comment; only `admin` deletes | `app/auth.py:get_current_user`/`require_admin`, route dependencies in `app/cards/router.py` and `app/main.py` |
+| N7-3 | One-way workflow; backward and post-`done` transitions remain forbidden | `app/models.py:ALLOWED_TRANSITIONS`, `app/cards/service.update_card`, `assistant_service.py:_build_move_card_proposal` |
 | N7-4 | Bootstrap admin from environment; members created only by an operator; no public registration | `app/auth.py:ensure_bootstrap_admin`, `database.create_user`, README onboarding procedure |
-| N7-5 | PRD preview saves nothing; drafts are selected and confirmed with "Add selected"; no pre-save editing; later edits use `PATCH` | `app/main.py:preview_prd`, `frontend/app.js` PRD handlers, `app/main.py:update_card` |
+| N7-5 | PRD preview saves nothing; drafts are selected and confirmed with "Add selected"; no pre-save editing; later edits use `PATCH` | `app/main.py:preview_prd`, `frontend/app.js` PRD handlers, `app/cards/router.update_card` |
 | N7-6 | Assistant answers are read-only; proposals need explicit confirmation through normal authorized endpoints | `assistant_service.py:answer_board_request`, `app/main.py:assistant_chat`, `frontend/app.js:renderProposal`/`submitProposal` |
 
 **Proposed decisions** (recommendations only — not approved, not implemented).
 
 | ID | Proposal | Rationale |
 |---|---|---|
-| ADR-P1 | Document single-worker deployment explicitly, or move reads and ID allocation into SQLite | Removes §5 correctness cliff |
+| ADR-P1 | Document single-worker deployment explicitly, or replace cache-backed reads with database-backed reads | Removes §5 correctness cliff; ADR 0001 keeps the cache temporary, so the cleanup is still open |
 | ADR-P2 | Add card ownership or workspace scoping | **Declined by N-7 decision 1**; revisit only with instructor approval |
 | ADR-P3 | Add TLS termination plus a documented trusted-proxy contract if the API leaves localhost | Protects tokens in transit; enables log/spoofing correctness |
 | ADR-P4 | Add token rotation or a shorter TTL with refresh | Limits leaked-token lifetime |
 | ADR-P5 | Log assistant exceptions with `logger.exception` and audit card/comment mutations | Closes the A09 and A10 gaps in §12 |
 | ADR-P6 | Introduce hash-pinned lock file and SBOM beside `pip-audit` | Reproducible, verifiable builds |
-| ADR-P7 | Add a formal `docs/adr/` directory with numbered records | Makes the inventory above reviewable history |
+| ADR-P7 | Extend `docs/adr/` beyond ADR 0001 to the remaining feature slices and the PostgreSQL cutover | ADR 0001 now exists; the other slices and the cutover still have no record |
 
 ---
 
@@ -516,35 +613,46 @@ limit plus the N-3 aggregate per-IP limit — but both are per-host, so flooding
 single-worker instance or a widely shared NAT address is still not addressed.
 
 **Maintainability.** Modules have clear single responsibilities and Pydantic
-models act as the contract, but the layering is conventional rather than
-enforced: route handlers call `database` directly, cache state is global, and
-startup still only calls `initialize_database` rather than running migrations.
-Alembic provides a baseline and offline PostgreSQL SQL, but no automatic
-migration or runtime PostgreSQL path exists. Tests are organized by feature and
-share an isolated-database fixture, which keeps them fast and independent;
-manual operator checks live under `scripts/` and are excluded from collection
-(§11).
+models act as the contract. Cards now has an explicit Router → Service →
+Repository boundary with downward-only imports (ADR 0001), but that layering is
+enforced by convention and tests rather than by a container: the comment,
+PRD and assistant routes still call `database` directly, cache state is global,
+and startup still calls `initialize_database` rather than running migrations.
+Alembic provides a SQLite baseline and offline PostgreSQL SQL, the SQL execution
+seam is dialect-aware, and an offline-tested data-migration command exists, but
+there is no automatic migration, runtime PostgreSQL path or cutover. Tests are
+organized by feature and share an isolated-database fixture, which keeps them
+fast and independent; manual operator checks live under `scripts/` and are
+excluded from collection (§11).
 
 **Reliability.** Persistence is write-through and transactional for deletes,
-and counters are seeded defensively. Failure modes are explicit (`413`, `422`,
-`503`, `429`), and unexpected assistant or PRD model failures now produce a
-generic `503` with an audit event instead of a raw `500`, though without a
-recorded traceback. The design assumes one process, one host and one SQLite
-writer; there is no retry or backoff around LLM/OCR calls beyond model fallback
-in `llm.py`, and an unhandled exception still leaves operators with only
-Starlette's generic response.
+ID allocation is atomic inside the insert transaction, and counters are seeded
+defensively. Failure modes are explicit (`413`, `422`, `503`, `429`), and
+unexpected assistant or PRD model failures now produce a generic `503` with an
+audit event instead of a raw `500`, though without a recorded traceback. The
+cache still assumes one process; SQLite serializes writers, but there is no
+cross-process invalidation, retry or backoff around LLM/OCR calls beyond model
+fallback in `llm.py`, and an unhandled exception still leaves operators with
+only Starlette's generic response.
 
 ---
 
 ## 16. Future options (not implemented)
 
-- **PostgreSQL runtime: NOT implemented.** SQL paths, the Alembic baseline,
-  offline PostgreSQL DDL and an explicit read-only SQLite → PostgreSQL data
-  migration command exist (Step 6.4). Runtime connections, online PostgreSQL
-  Alembic migrations and live-server verification remain disabled, so the
-  migration is not production-ready. See
-  `docs/sqlite-to-postgres-data-migration.md` for the procedure, guarantees,
-  rollback and blockers.
+- **PostgreSQL runtime: NOT implemented.** The completed preparation is
+  configuration (`DATABASE_URL` parsing with SQLite default and fail-fast
+  validation), dialect-neutral SQL execution and dormant connection/row
+  adapters (`app/sql.py`, `app/postgres_adapter.py`), the Alembic baseline
+  `0001_initial` with SQLite online migrations and PostgreSQL offline DDL only,
+  concurrency safeguards (atomic counter allocation, quota/login UPSERTs,
+  SQLite `BEGIN IMMEDIATE`, prepared PostgreSQL advisory-lock and
+  composite-key branches), and the offline-tested
+  `python -m app.data_migration` tooling. Live PostgreSQL runtime integration,
+  online PostgreSQL Alembic migrations, real data migration against a server
+  and production cutover have **not** been verified or completed. The
+  application still runs on SQLite. See `docs/adr/0001-router-service-repository.md`
+  for the strategy and `docs/sqlite-to-postgres-data-migration.md` for the
+  procedure, guarantees, rollback and blockers.
 - Per-card ownership or multi-tenant scoping (declined by N-7 decision 1;
   revisit only with instructor approval).
 - Token rotation, shorter TTLs, MFA, account lifecycle endpoints.
@@ -565,11 +673,18 @@ Starlette's generic response.
   `tests/test_security_headers.py`, `tests/test_ai_limits.py`,
   `tests/test_prd_preview.py`, `tests/test_persistence.py`,
   `tests/test_assistant.py`, `tests/test_cards.py`,
+  `tests/test_cards_router.py`, `tests/test_cards_service.py`,
+  `tests/test_cards_repository.py`, `tests/test_state_extraction.py`,
   `tests/test_comments_assignment.py`, `tests/test_blank_text_validation.py`,
-  `tests/test_persian_search.py` and `tests/test_repo_hygiene.py`. The last
-  observed automated run of `pytest tests` in this working tree, after the N-3
-  and N-4 fixes, was 359 passed with no failures or skips; that green result is
-  not treated as proof of complete coverage anywhere in §12.
+  `tests/test_persian_search.py`, `tests/test_repo_hygiene.py`,
+  `tests/test_database_config.py`, `tests/test_sql_execution.py`,
+  `tests/test_postgres_adapter.py`, `tests/test_postgres_sql_compat.py`,
+  `tests/test_alembic_schema.py`, `tests/test_alembic_postgres.py`,
+  `tests/test_concurrency_safety.py` and `tests/test_data_migration.py`. An
+  earlier revision recorded a `pytest tests` run of 359 passed after the N-3
+  and N-4 fixes; this documentation update did not run the suite, so that figure
+  is historical and is not treated as evidence for the newer
+  PostgreSQL/Alembic tests.
 - §12 now uses the official OWASP Top 10:2025 category IDs, names and order.
   Those identifiers were verified independently against the published 2025 list
   outside this session; this revision did not itself access the OWASP site, and
@@ -584,3 +699,7 @@ Starlette's generic response.
   and recorded the policies in §7, §12 (A01), §13, §14, and §16. No endpoints,
   roles, ownership fields, or workflow transitions were added. Because the
   change is documentation-only, no test run is implied by it.
+- This revision aligned §1–§16 with ADR 0001 and the PostgreSQL/Alembic
+  preparation commits. It is documentation-only: `architecture.md` is the only
+  modified file; no production code, test, ADR, dependency, configuration or
+  `cards.db` was changed, and no external API or automated test suite was run.
