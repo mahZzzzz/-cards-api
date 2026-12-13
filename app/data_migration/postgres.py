@@ -279,8 +279,9 @@ class PostgresTarget:
             self._connection.commit()
         except Exception as error:
             raise TargetWriteError(
-                f"Could not commit the target transaction "
-                f"({type(error).__name__}); nothing was committed."
+                "Could not confirm whether the target transaction was committed "
+                f"({type(error).__name__}). Check the target database state "
+                "before retrying the migration."
             ) from error
 
     def rollback(self) -> None:

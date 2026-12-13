@@ -988,3 +988,15 @@ def test_postgres_adapter_commit_rollback_and_close():
     assert connection.rollback_count == 1
     assert connection.closed is True
 
+def test_postgres_adapter_commit_failure_does_not_claim_rollback():
+    class FailingCommitConnection(StubPsycopgConnection):
+        def commit(self):
+            raise ConnectionError("connection lost during commit")
+
+    target = PostgresTargetForTest(FailingCommitConnection())
+
+    with pytest.raises(TargetWriteError) as error:
+        target.commit()
+
+    assert "nothing was committed" not in str(error.value).lower()
+
