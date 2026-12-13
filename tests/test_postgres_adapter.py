@@ -1,10 +1,12 @@
-"""Batch 2: PostgreSQL connection and transaction adapter preparation.
+"""Batch 1: PostgreSQL runtime connection integration.
 
-All adapter tests use fake DB-API objects. No PostgreSQL connection is opened
-and the project's real cards.db is never touched.
+All tests use fake DB-API and psycopg objects. No PostgreSQL server or driver
+is required and the project's real cards.db is never touched.
 """
 
 import sqlite3
+import sys
+import types
 
 import pytest
 
@@ -259,13 +261,131 @@ def test_sqlite_connections_remain_native_and_unchanged(
         connection.close()
 
 
-def test_postgres_runtime_connections_stay_disabled(monkeypatch):
-    monkeypatch.setenv(
-        "DATABASE_URL",
-        "postgresql://user@localhost/cards",
-    )
+def configure_postgres(
+    monkeypatch,
+    url="postgresql://user@localhost/cards",
+):
+    monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv(database.ALLOW_POSTGRES_IN_TESTS_ENV, "1")
     monkeypatch.setattr(database, "_running_under_pytest", lambda: True)
 
-    with pytest.raises(database.PostgresBackendUnavailable):
+
+def install_fake_psycopg(monkeypatch, *, error=None):
+    """Install a fake psycopg module; no server or driver is required."""
+
+    module = types.ModuleType("psycopg")
+    connect_calls = []
+    connections = []
+
+    def connect(url):
+        connect_calls.append(url)
+
+        if error is not None:
+            raise error
+
+        connection = FakeConnection(FakeCursor())
+        connections.append(connection)
+        return connection
+
+    module.connect = connect
+    monkeypatch.setitem(sys.modules, "psycopg", module)
+
+    return connect_calls, connections
+
+
+def test_get_connection_returns_the_postgres_adapter(monkeypatch):
+    configure_postgres(monkeypatch)
+    connect_calls, connections = install_fake_psycopg(monkeypatch)
+
+    connection = database.get_connection()
+
+    assert isinstance(connection, PostgresConnection)
+    assert connect_calls == ["postgresql://user@localhost/cards"]
+    # No SQLite PRAGMA or schema statement runs on PostgreSQL.
+    assert connections[0].calls == []
+
+    connection.close()
+    assert connections[0].closed is True
+
+
+@pytest.mark.parametrize(
+    ("configured_url", "driver_url"),
+    [
+        (
+            "postgres://user@localhost/cards",
+            "postgresql://user@localhost/cards",
+        ),
+        (
+            "postgresql+psycopg://user@localhost/cards",
+            "postgresql://user@localhost/cards",
+        ),
+        (
+            "postgresql://user@localhost/cards",
+            "postgresql://user@localhost/cards",
+        ),
+    ],
+)
+def test_postgres_driver_urls_are_normalised(
+    monkeypatch,
+    configured_url,
+    driver_url,
+):
+    configure_postgres(monkeypatch, configured_url)
+    connect_calls, _ = install_fake_psycopg(monkeypatch)
+
+    connection = database.get_connection()
+
+    try:
+        assert connect_calls == [driver_url]
+    finally:
+        connection.close()
+
+
+def test_postgres_adapter_translates_parameters_and_commits(monkeypatch):
+    configure_postgres(monkeypatch)
+    _, connections = install_fake_psycopg(monkeypatch)
+    connection = database.get_connection()
+
+    try:
+        with connection:
+            execute_sql(
+                connection,
+                "SELECT * FROM cards WHERE id = ?",
+                (1,),
+            )
+    finally:
+        connection.close()
+
+    assert connections[0].calls == [
+        ("SELECT * FROM cards WHERE id = %s", ((1,),))
+    ]
+    assert connections[0].commits == 1
+    assert connections[0].closed is True
+
+
+def test_postgres_connection_failures_do_not_echo_the_url(monkeypatch):
+    configure_postgres(
+        monkeypatch,
+        "postgresql://user:secret@localhost/cards",
+    )
+    install_fake_psycopg(
+        monkeypatch,
+        error=RuntimeError("could not connect to user:secret"),
+    )
+
+    with pytest.raises(database.DatabaseConfigurationError) as error:
         database.get_connection()
+
+    message = str(error.value)
+
+    assert "secret" not in message
+    assert "RuntimeError" in message
+
+
+def test_initialize_database_never_creates_postgres_schema(monkeypatch):
+    configure_postgres(monkeypatch)
+    connect_calls, _ = install_fake_psycopg(monkeypatch)
+
+    assert database.initialize_database() is None
+    # No connection, CREATE TABLE, PRAGMA or counter seeding is attempted.
+    assert connect_calls == []

@@ -2,7 +2,7 @@
 
 Production SQL is authored with ``?`` positional placeholders so the SQLite
 path stays exactly as it is today. :func:`execute` recognises native
-``sqlite3`` connections and passes them through unchanged; a future PostgreSQL
+``sqlite3`` connections and passes them through unchanged; a PostgreSQL
 connection is routed through :func:`translate_placeholders`, which replaces
 question marks with psycopg's ``%s`` placeholders.
 
@@ -26,9 +26,8 @@ _NO_PARAMS = object()
 def backend_for(connection) -> str:
     """Return the backend implied by a connection object.
 
-    Native SQLite connections are detected explicitly. A future PostgreSQL
-    adapter is not a ``sqlite3.Connection`` and therefore selects the
-    PostgreSQL path.
+    Native SQLite connections are detected explicitly. The PostgreSQL adapter
+    is not a ``sqlite3.Connection`` and therefore selects the PostgreSQL path.
     """
 
     if isinstance(connection, sqlite3.Connection):

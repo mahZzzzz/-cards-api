@@ -2,8 +2,8 @@
 
 SQLite is exercised with real threads against the isolated temporary file
 database. PostgreSQL is exercised through the DB-API adapter with scripted
-fake connections, because no server or driver is available and runtime
-PostgreSQL stays disabled. The real ``cards.db`` is never touched.
+fake connections, because no server is available. The real ``cards.db`` is
+never touched.
 """
 
 import sqlite3

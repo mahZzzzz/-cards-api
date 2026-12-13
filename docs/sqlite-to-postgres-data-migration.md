@@ -32,9 +32,9 @@ timestamps, rehash passwords, rotate sessions or reset counters.
 2. **An empty PostgreSQL target** prepared by the Alembic baseline. The
    command checks `alembic_version` is exactly `0001_initial`, checks every
    table and column, and refuses any target table containing rows.
-3. **The psycopg driver** when a real target is used:
-   `python -m pip install "psycopg[binary]"`. It is not in
-   `requirements.txt` because runtime PostgreSQL is still disabled.
+3. **The psycopg driver** when a real target is used. It is pinned in
+   `requirements.txt` (`psycopg[binary]==3.3.10`), so installing the project
+   dependencies is enough. The offline `--dry-run` mode does not import it.
 4. **A maintenance window.** The migration takes an `EXCLUSIVE` table lock and
    must not race application writes.
 5. **A rollback plan.** Store the source backup, the target database backup and
@@ -198,12 +198,14 @@ allocated card/comment ID must not be lower than the highest existing ID.
 
 ## Limitations and remaining blockers
 
-- **Not production-ready.** No live PostgreSQL server, psycopg connection,
-  online Alembic migration, lock behaviour, or `setval` call has been verified.
-  Only the offline planning, validation, transaction orchestration, adapter
-  SQL shape and rollback logic are tested.
-- **psycopg is not installed** in `requirements.txt`; the real command reports
-  a clear error until it is installed deliberately.
+- **Not production-ready.** No live PostgreSQL server verification, online
+  Alembic migration, lock behaviour, or `setval` call has been completed. The
+  opt-in runtime connection path and the offline planning, validation,
+  transaction orchestration, adapter SQL shape and rollback logic are tested
+  with fakes only.
+- **psycopg is pinned but not exercised live.** `requirements.txt` lists
+  `psycopg[binary]==3.3.10`; this environment has no PostgreSQL server, so no
+  real driver connection has been verified.
 - **Online PostgreSQL Alembic migrations remain disabled.** The target schema
   must be created from reviewed offline SQL for now.
 - **Empty target only.** There is no merge, upsert, delta or partial import.

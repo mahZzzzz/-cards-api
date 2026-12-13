@@ -1,11 +1,12 @@
 """Step 1: DATABASE_URL configuration and backend selection.
 
 SQLite stays the default backend and must keep honouring a monkeypatched
-``database.DB_PATH``. PostgreSQL URLs are validated only; opening one is
-blocked in ordinary pytest runs and is not implemented yet.
+``database.DB_PATH``. PostgreSQL URLs are validated here; tests that exercise
+the connection path use a fake psycopg driver.
 """
 
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -190,17 +191,9 @@ def test_postgres_opt_in_bypasses_the_test_guard(monkeypatch):
     )
     monkeypatch.setenv(database.ALLOW_POSTGRES_IN_TESTS_ENV, "1")
     monkeypatch.setattr(database, "_running_under_pytest", lambda: True)
+    monkeypatch.setitem(sys.modules, "psycopg", None)
 
-    with pytest.raises(database.PostgresBackendUnavailable):
+    with pytest.raises(database.PostgresBackendUnavailable) as error:
         database.get_connection()
 
-
-def test_postgres_is_not_operational_outside_tests(monkeypatch):
-    monkeypatch.setenv(
-        "DATABASE_URL",
-        "postgresql://user@localhost/cards",
-    )
-    monkeypatch.setattr(database, "_running_under_pytest", lambda: False)
-
-    with pytest.raises(database.PostgresBackendUnavailable):
-        database.get_connection()
+    assert "psycopg" in str(error.value)

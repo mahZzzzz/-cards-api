@@ -10,6 +10,7 @@ pydantic==2.14.1
 pydantic_core==2.50.1
 starlette==1.10.0
 SQLAlchemy==2.0.59
+psycopg[binary]==3.3.10
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 uvicorn==0.54.0

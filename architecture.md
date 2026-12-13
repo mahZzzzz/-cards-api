@@ -141,22 +141,29 @@ Tests use an autouse fixture that repoints `database.DB_PATH` at a temporary
 file, re-initializes the schema and reloads the cache, so the real `cards.db`
 is never touched (`tests/conftest.py`).
 
-**PostgreSQL preparation — implemented, runtime disabled.** The repository now
-contains the preparation work described in §16, without a live PostgreSQL
-path:
+**PostgreSQL preparation — runtime connectivity prepared, cutover not started.**
+The repository contains the preparation work described in §16, with SQLite
+still the default and production database:
 
 - `database.parse_database_url` accepts `sqlite`, `postgres`, `postgresql` and
   `postgresql+psycopg` URLs, defaults to SQLite when `DATABASE_URL` is unset or
   blank, and raises on invalid or unsupported values instead of silently
   falling back (`DatabaseConfigurationError`).
-- `database.get_connection` refuses a PostgreSQL selection with
-  `PostgresBackendUnavailable`. During pytest it also refuses PostgreSQL unless
-  `DATABASE_ALLOW_POSTGRES_IN_TESTS` is explicitly set, so ordinary runs stay on
-  isolated SQLite.
-- `app/sql.py` is the single execution seam: native SQLite connections are
-  passed through unchanged, while a future PostgreSQL connection receives `%s`
-  placeholders and escaped `%` characters. `app/postgres_adapter.py` provides a
-  dormant DB-API/row adapter and is not imported by `get_connection`.
+- `database.get_connection` opens SQLite by default. When `DATABASE_URL`
+  explicitly selects PostgreSQL it lazily imports the pinned `psycopg` driver
+  and returns `app/postgres_adapter.PostgresConnection`, which normalises
+  `postgres://`/`postgresql+psycopg://` URLs and provides the same DB-API/row,
+  commit/rollback and close surface as the SQLite path. A missing driver raises
+  `PostgresBackendUnavailable`; connection failures are wrapped without echoing
+  the URL. During pytest, PostgreSQL still requires
+  `DATABASE_ALLOW_POSTGRES_IN_TESTS`, so ordinary runs stay on isolated SQLite.
+- `app/sql.py` is the single execution seam: SQLite is passed through
+  unchanged, while PostgreSQL receives `%s` placeholders and escaped `%`
+  characters.
+- PostgreSQL receives no SQLite `PRAGMA` statements. `initialize_database`
+  returns without connecting when PostgreSQL is selected, so startup never
+  creates PostgreSQL tables and schema changes remain an explicit Alembic
+  operation.
 - The Alembic baseline `0001_initial` reproduces the legacy seven-table schema
   for SQLite online migrations and for PostgreSQL offline SQL generation.
   `migrations/env.py` refuses the project's real `cards.db`, and online
@@ -170,9 +177,10 @@ path:
   startup and refuses the real `cards.db`; see
   `docs/sqlite-to-postgres-data-migration.md`.
 
-This preparation does **not** establish runtime PostgreSQL integration. No live
-PostgreSQL connection, online PostgreSQL Alembic migration, real data migration
-or production cutover has been verified or completed.
+Runtime connectivity is prepared but not verified: no live PostgreSQL
+connection, online PostgreSQL Alembic migration, real data migration or
+production cutover has been completed. SQLite remains the default and the only
+backend exercised by the automated suite.
 
 ---
 
@@ -199,7 +207,7 @@ is atomic in SQLite (`RETURNING`, or increment-and-read under `BEGIN IMMEDIATE`
 on older SQLite), but a multi-worker deployment would still serve stale reads
 and stale counter mirrors. AI-quota accounting is separately serialized in one
 `BEGIN IMMEDIATE` transaction on SQLite (`consume_ai_quotas`), login failures
-use an atomic UPSERT (`record_login_failure`), and the dormant PostgreSQL path
+use an atomic UPSERT (`record_login_failure`), and the PostgreSQL path
 uses `pg_advisory_xact_lock` instead.
 
 **Compatibility layer.** `database.py` keeps wrappers (`create_card`,
@@ -543,11 +551,12 @@ budget exhaustion no proposal is returned.
     `str(error)`, and with no `@app.exception_handler` an unexpected `KeyError`
     or SQLite error becomes a bare `500` without security headers or an audit
     event.
-11. **PostgreSQL readiness is unverified.** Configuration, dialect-compatible
-    SQL, the Alembic baseline, concurrency SQL branches and the offline migration
-    command exist, but no live PostgreSQL server/driver connection, online
-    PostgreSQL migration, real data migration or production cutover has been
-    completed or verified. SQLite remains the production database.
+11. **PostgreSQL readiness is unverified.** Configuration, the opt-in psycopg
+    connection path, dialect-compatible SQL, the Alembic baseline, concurrency
+    SQL branches and the offline migration command exist, but no live PostgreSQL
+    server verification, online PostgreSQL migration, real data migration or
+    production cutover has been completed. SQLite remains the production
+    database.
 
 ---
 
@@ -560,7 +569,7 @@ separate ADR file).
 | ID | Decision | Consequence |
 |---|---|---|
 | AD-01 | Layered monolith with function-style modules; Cards extracted to a per-feature Router → Service → Repository slice; no DI container | Clear Cards boundaries; the rest of the code keeps the legacy layout (ADR 0001) |
-| AD-02 | SQLite as the single runtime store, file-based, no ORM; Alembic baseline `0001_initial` owns schema history, but startup still only calls `initialize_database` | Zero-ops persistence; limited concurrency; no runtime PostgreSQL or migration-at-startup |
+| AD-02 | SQLite as the default runtime store, file-based, no ORM; Alembic baseline `0001_initial` owns schema history, but startup still only calls `initialize_database` for SQLite | Zero-ops persistence; limited concurrency; PostgreSQL connectivity exists but schema changes and startup data setup are never automatic |
 | AD-03 | In-memory cache with SQLite write-through | Fast reads; single-worker constraint (§5) |
 | AD-04 | Persisted ID counters with atomic in-transaction allocation, no reuse | Stable IDs across restarts, deletes and concurrent writers; cache mirrors remain per-process |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
@@ -572,7 +581,7 @@ separate ADR file).
 | AD-11 | PDF processing bounded by size, pages, characters and OCR timeout | Bounds parser cost; Tesseract still an external dependency |
 | AD-12 | Frontend kept as a separate static client using header auth | No CSRF surface; host must supply its own headers |
 | AD-13 | Cards vertical slice with domain errors in the service and HTTP mapping in the router | Testable rules and pinned OpenAPI contract; new endpoints must repeat the mapping (ADR 0001) |
-| AD-14 | PostgreSQL prepared behind disabled seams: validated `DATABASE_URL`, dialect-neutral SQL, Alembic baseline, offline data-migration tooling | SQLite remains production; no live PostgreSQL verification, real data migration or cutover |
+| AD-14 | PostgreSQL prepared behind explicit seams: validated `DATABASE_URL`, an opted-in psycopg connection path, dialect-neutral SQL, Alembic baseline, offline data-migration tooling | SQLite remains the default; no live PostgreSQL verification, real data migration or cutover |
 
 **Confirmed product decisions (N-7).** These are approved baseline policies,
 not proposals, and each matches the running code cited.
@@ -619,8 +628,9 @@ enforced by convention and tests rather than by a container: the comment,
 PRD and assistant routes still call `database` directly, cache state is global,
 and startup still calls `initialize_database` rather than running migrations.
 Alembic provides a SQLite baseline and offline PostgreSQL SQL, the SQL execution
-seam is dialect-aware, and an offline-tested data-migration command exists, but
-there is no automatic migration, runtime PostgreSQL path or cutover. Tests are
+seam is dialect-aware, PostgreSQL connectivity has an explicit psycopg path,
+and an offline-tested data-migration command exists, but there is no automatic
+migration or cutover. Tests are
 organized by feature and share an isolated-database fixture, which keeps them
 fast and independent; manual operator checks live under `scripts/` and are
 excluded from collection (§11).
@@ -639,15 +649,15 @@ only Starlette's generic response.
 
 ## 16. Future options (not implemented)
 
-- **PostgreSQL runtime: NOT implemented.** The completed preparation is
-  configuration (`DATABASE_URL` parsing with SQLite default and fail-fast
-  validation), dialect-neutral SQL execution and dormant connection/row
-  adapters (`app/sql.py`, `app/postgres_adapter.py`), the Alembic baseline
-  `0001_initial` with SQLite online migrations and PostgreSQL offline DDL only,
-  concurrency safeguards (atomic counter allocation, quota/login UPSERTs,
-  SQLite `BEGIN IMMEDIATE`, prepared PostgreSQL advisory-lock and
+- **PostgreSQL runtime: connection path implemented, cutover NOT started.** The
+  completed preparation is configuration (`DATABASE_URL` parsing with SQLite
+  default and fail-fast validation), dialect-neutral SQL execution, an opt-in
+  psycopg connection/row adapter (`app/sql.py`, `app/postgres_adapter.py`), the
+  Alembic baseline `0001_initial` with SQLite online migrations and PostgreSQL
+  offline DDL only, concurrency safeguards (atomic counter allocation,
+  quota/login UPSERTs, SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory-lock and
   composite-key branches), and the offline-tested
-  `python -m app.data_migration` tooling. Live PostgreSQL runtime integration,
+  `python -m app.data_migration` tooling. Live-server connection verification,
   online PostgreSQL Alembic migrations, real data migration against a server
   and production cutover have **not** been verified or completed. The
   application still runs on SQLite. See `docs/adr/0001-router-service-repository.md`

@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from app.postgres_adapter import PostgresConnection
 from app.sql import backend_for, execute as execute_sql
 
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
@@ -22,11 +23,11 @@ AI_USAGE_MAX_ROWS = 10_000
 
 # Database backend selection.
 #
-# SQLite remains the default and the only backend that can open a runtime
-# connection. DATABASE_URL is optional, validated when a connection is
-# requested, and never silently falls back to SQLite. The SQL paths are
-# PostgreSQL-compatible, but online PostgreSQL activation requires a driver,
-# server verification and is intentionally still disabled.
+# SQLite remains the default. DATABASE_URL is optional, validated when a
+# connection is requested, and never silently falls back to SQLite.
+# PostgreSQL opens a connection only when explicitly selected and its pinned
+# psycopg driver is installed. PostgreSQL schema creation is never automatic:
+# it stays an explicit Alembic operation.
 
 SQLITE_BACKEND = "sqlite"
 POSTGRESQL_BACKEND = "postgresql"
@@ -50,7 +51,7 @@ class PostgresInTestsError(DatabaseConfigurationError):
 
 
 class PostgresBackendUnavailable(DatabaseConfigurationError):
-    """PostgreSQL is configured but runtime PostgreSQL is not enabled."""
+    """PostgreSQL is configured but its runtime driver is unavailable."""
 
 
 class UserAlreadyExistsError(Exception):
@@ -141,6 +142,21 @@ def _parse_postgres_url(raw: str, parsed) -> DatabaseConfig:
     return DatabaseConfig(backend=POSTGRESQL_BACKEND, url=raw)
 
 
+def _postgres_driver_url(url: str) -> str:
+    """Return a URL string the psycopg driver accepts.
+
+    ``postgres://`` and the SQLAlchemy-style ``postgresql+psycopg://`` are
+    accepted by configuration; psycopg expects the plain ``postgresql://``
+    scheme.
+    """
+
+    for prefix in ("postgresql+psycopg://", "postgres://"):
+        if url.casefold().startswith(prefix):
+            return "postgresql://" + url[len(prefix):]
+
+    return url
+
+
 def parse_database_url(value: str | None) -> DatabaseConfig:
     """Validate DATABASE_URL and return the selected backend.
 
@@ -210,22 +226,50 @@ def _ensure_postgres_allowed() -> None:
         )
 
 
+def _open_postgres_connection(url: str):
+    """Open a psycopg connection and expose it through the DB-API adapter.
+
+    The driver is imported lazily so SQLite runs never need psycopg. Neither
+    the URL nor driver error text is echoed, because connection errors can
+    contain deployment details.
+    """
+
+    try:
+        import psycopg
+    except ImportError as error:
+        raise PostgresBackendUnavailable(
+            "DATABASE_URL selects PostgreSQL, but the psycopg driver is not "
+            "installed. Install the pinned dependency from requirements.txt "
+            'with: python -m pip install "psycopg[binary]".'
+        ) from error
+
+    try:
+        raw_connection = psycopg.connect(_postgres_driver_url(url))
+    except Exception as error:
+        raise DatabaseConfigurationError(
+            "Could not open the configured PostgreSQL connection "
+            f"({type(error).__name__}). Verify the server, database name and "
+            "credentials outside the application; the URL is not echoed."
+        ) from error
+
+    return PostgresConnection(raw_connection)
+
+
 def get_connection():
+    """Open a connection for the configured backend.
+
+    SQLite remains the default. PostgreSQL is used only when DATABASE_URL
+    explicitly selects it and the psycopg driver is installed; the returned
+    adapter translates placeholders, commits/rolls back and closes through the
+    same DB-API surface as sqlite3.
+    """
+
     config = get_database_config()
 
     if config.backend == POSTGRESQL_BACKEND:
         _ensure_postgres_allowed()
-
-        # SQL paths are dialect-aware, but runtime connections stay disabled
-        # until concurrency handling and an online PostgreSQL verification
-        # exist. A driver and server are not available in this step.
-        raise PostgresBackendUnavailable(
-            "DATABASE_URL selects PostgreSQL, but runtime PostgreSQL "
-            "connections remain disabled. SQL dialect compatibility, "
-            "offline migration generation and concurrency-safe SQL are "
-            "available, but no online PostgreSQL driver/server verification "
-            "has been completed."
-        )
+        connection = _open_postgres_connection(config.url)
+        return _configure_connection(connection, config.backend)
 
     connection = sqlite3.connect(config.sqlite_path)
     connection.row_factory = sqlite3.Row
@@ -384,7 +428,15 @@ def _repository():
 
 
 def initialize_database():
-    """Create database tables if they do not exist."""
+    """Create SQLite tables if they do not exist.
+
+    PostgreSQL schema management stays an explicit Alembic operation. This
+    function therefore returns without connecting for PostgreSQL; startup
+    never creates PostgreSQL tables or seeds counters.
+    """
+
+    if get_database_config().backend == POSTGRESQL_BACKEND:
+        return
 
     connection = get_connection()
 
@@ -997,4 +1049,8 @@ def consume_ai_quotas(
 
 if __name__ == "__main__":
     initialize_database()
-    print("SQLite database initialized successfully!")
+
+    if get_database_config().backend == POSTGRESQL_BACKEND:
+        print("PostgreSQL schema is managed by Alembic; nothing was created.")
+    else:
+        print("SQLite database initialized successfully!")

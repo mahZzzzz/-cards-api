@@ -1,9 +1,8 @@
 """PostgreSQL DB-API connection and row adapter.
 
-This is preparation for the future PostgreSQL backend. It does not open a
-connection and is not wired into :func:`database.get_connection` yet; runtime
-PostgreSQL connections stay disabled until SQL dialect compatibility is
-complete.
+This adapter is used when ``DATABASE_URL`` explicitly selects PostgreSQL:
+:func:`database.get_connection` wraps the psycopg connection in
+:class:`PostgresConnection`. SQLite stays on the native ``sqlite3`` path.
 
 The adapter normalises the small DB-API surface the application already uses:
 execute without or with parameters, commit/rollback/close, ``with`` blocks,
