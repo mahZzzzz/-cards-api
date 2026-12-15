@@ -234,20 +234,17 @@ def create_comment(
 ):
     global next_comment_id
 
-    # The existence check, the INSERT and the cache publish form one locked
-    # section: now that the card routes run on the threadpool, a concurrent
-    # DELETE could otherwise slip between the check and the INSERT and trip
-    # the foreign key. The lock restores the ordering the event loop used to
-    # provide.
+    # The parent-card existence check and the INSERT now happen together,
+    # inside one locked transaction in the repository, so the committed
+    # database—not this process's cache—decides whether the card is there. A
+    # stale cache can no longer reject a card that exists in the database, and
+    # a card another worker deleted can no longer let the INSERT through to
+    # trip the foreign key (a 500): a gone parent yields ``None`` and maps to
+    # the existing 404. The whole check-persist-publish section stays under the
+    # shared lock so this process's write-through mirror cannot tear or be
+    # overwritten out of order by a concurrent delete, matching the card
+    # routes; the transaction supplies the cross-worker guarantee.
     with state.lock:
-        if card_id not in cards:
-            raise HTTPException(
-                status_code=404,
-                detail="Card not found"
-            )
-
-        # The repository allocates the ID atomically; the submitted candidate
-        # is only kept for backward compatibility with the payload shape.
         comment_id = database.create_comment(
             {
                 "id": state.next_comment_id,
@@ -256,6 +253,12 @@ def create_comment(
                 "text": comment.text,
             }
         )
+
+        if comment_id is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Card not found"
+            )
 
         new_comment = CommentRead(
             id=comment_id,
@@ -282,18 +285,22 @@ def list_comments(
     card_id: int,
     _user: dict = Depends(get_current_user),
 ):
-    if card_id not in cards:
+    # The card-existence check and the comment read come from the database, so
+    # a card created or deleted by another worker is handled correctly even
+    # when this process cache is stale, and comments a different connection
+    # committed are listed without a local mirror. Rows are read in ``id``
+    # order, which is creation order because comment IDs are allocated
+    # monotonically, preserving the insertion-order listing this endpoint has
+    # always returned.
+    if database.get_card(card_id) is None:
         raise HTTPException(
             status_code=404,
             detail="Card not found"
         )
 
-    # The snapshot detaches the values under the shared cache lock, so a
-    # threaded writer can never resize the dict mid-iteration.
     return [
-        comment
-        for comment in state.snapshot_comments()
-        if comment.card_id == card_id
+        CommentRead.model_validate(row)
+        for row in database.list_comments(card_id)
     ]
 
 

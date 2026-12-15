@@ -700,6 +700,12 @@ def load_cards():
     return _repository().load_cards()
 
 
+def get_card(card_id: int):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().get_card(card_id)
+
+
 def create_comment(comment: dict):
     """Backward-compatible wrapper for the cards repository."""
 
@@ -710,6 +716,12 @@ def load_comments():
     """Backward-compatible wrapper for the cards repository."""
 
     return _repository().load_comments()
+
+
+def list_comments(card_id: int):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().list_comments(card_id)
 
 
 def delete_card(card_id: int) -> bool:

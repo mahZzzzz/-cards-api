@@ -8,11 +8,50 @@ concurrent writers never reuse an ID. Card mutation goes through
 :func:`update_card`, which reads, validates and writes back in one locked
 transaction using an ``UPDATE`` (never :func:`save_card`'s UPSERT) so the
 database—not the per-process cache—decides what a write sees and whether the
-row still exists.
+row still exists. Comment creation (:func:`create_comment`) follows the same
+rule: the parent-card existence check and the ``INSERT`` share one locked
+transaction, so the durable card row—not a stale cache—decides whether a
+comment may be attached and a concurrent delete can never turn the insert into
+a foreign-key error. :func:`delete_card` takes the matching lock order (parent
+card first, then its comments) so a comment that wins the race is cascade
+removed and the delete itself can never fail on the foreign key.
 """
+
+import sqlite3
 
 import database
 from app.sql import backend_for, execute as execute_sql
+
+
+class _ParentCardUnavailable(Exception):
+    """Internal control-flow marker for a missing or raced-away parent card.
+
+    Raised inside a :func:`create_comment` transaction so the ``with
+    connection`` block rolls the whole thing back (never committing a comment
+    or advancing the counter for a card that is gone), then translated to a
+    plain ``None`` return by the caller. It never escapes the module.
+    """
+
+
+def _is_foreign_key_violation(error: Exception) -> bool:
+    """Return True for a SQLite or PostgreSQL foreign-key constraint failure.
+
+    :func:`create_comment` treats this exactly like a missing parent card, so
+    the route answers the existing HTTP 404 instead of leaking a 500. The
+    detection mirrors :func:`database._is_unique_violation`: SQLite reports a
+    message, psycopg exposes SQLSTATE ``23503`` on several attributes.
+    """
+
+    if isinstance(error, sqlite3.IntegrityError):
+        return "foreign key" in str(error).casefold()
+
+    if getattr(error, "sqlstate", None) == "23503":
+        return True
+
+    if getattr(error, "pgcode", None) == "23503":
+        return True
+
+    return getattr(getattr(error, "diag", None), "sqlstate", None) == "23503"
 
 
 def create_card(card: dict):
@@ -217,36 +256,87 @@ def get_card(card_id: int):
 
 
 def create_comment(comment: dict):
-    """Insert a new comment and return its atomically allocated ID.
+    """Insert a comment onto a card, guarded by the database, and return its ID.
 
-    Allocation and insertion share one transaction, matching
-    :func:`create_card` so concurrent writers cannot reuse a comment ID.
+    The parent-card existence check and the ``INSERT`` run inside a single
+    locked transaction, so the durable card row—not this process's cache—is
+    the authority on whether a comment may be attached, and a concurrent card
+    delete can never slip between the check and the insert to trip the foreign
+    key (which used to surface as an HTTP 500). SQLite opens the section with
+    ``BEGIN IMMEDIATE`` (the same helper :func:`update_card` and the counters
+    use) so a competing writer cannot modify the row mid-transaction;
+    PostgreSQL locks the parent card with ``SELECT ... FOR UPDATE``.
+
+    Allocation and insertion share the transaction, matching
+    :func:`create_card`, so concurrent writers cannot reuse a comment ID and a
+    failed insert rolls the allocation back.
+
+    Returns the atomically allocated comment ID, or ``None`` when the parent
+    card does not exist or disappeared before the transaction could lock it.
+    The ``None`` result is what the route maps to the existing HTTP 404
+    contract; no comment row is written and no counter is advanced in that
+    case.
     """
 
     connection = database.get_connection()
+    backend = backend_for(connection)
 
     try:
         with connection:
+            if backend == database.SQLITE_BACKEND:
+                # Take the write lock before the read so the later INSERT never
+                # races to upgrade a deferred transaction (see database).
+                if not connection.in_transaction:
+                    execute_sql(connection, "BEGIN IMMEDIATE")
+
+            # Lock the parent card for the whole transaction. On SQLite the
+            # immediate lock above already blocks a concurrent DELETE;
+            # PostgreSQL additionally needs FOR UPDATE so the delete waits.
+            check_sql = "SELECT id FROM cards WHERE id = ?"
+
+            if backend != database.SQLITE_BACKEND:
+                check_sql += " FOR UPDATE"
+
+            if execute_sql(
+                connection,
+                check_sql,
+                (comment["card_id"],),
+            ).fetchone() is None:
+                raise _ParentCardUnavailable
+
             comment_id = database.allocate_counter(
                 connection,
                 database.COMMENT_COUNTER,
                 "comments",
             )
-            execute_sql(
-                connection,
-                """
-                INSERT INTO comments (
-                    id, card_id, author, text
+
+            try:
+                execute_sql(
+                    connection,
+                    """
+                    INSERT INTO comments (
+                        id, card_id, author, text
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        comment_id,
+                        comment["card_id"],
+                        comment["author"],
+                        comment["text"],
+                    ),
                 )
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    comment_id,
-                    comment["card_id"],
-                    comment["author"],
-                    comment["text"],
-                ),
-            )
+            except Exception as error:
+                # The parent lock makes this unreachable in practice, but a
+                # foreign-key failure means the card is not there: treat it as
+                # the same authoritative miss rather than rolling back into a
+                # 500. Any other integrity error (NOT NULL, ...) re-raises.
+                if _is_foreign_key_violation(error):
+                    raise _ParentCardUnavailable from error
+
+                raise
+    except _ParentCardUnavailable:
+        return None
     finally:
         connection.close()
 
@@ -269,13 +359,72 @@ def load_comments():
     return [dict(row) for row in rows]
 
 
-def delete_card(card_id: int) -> bool:
-    """Delete a card together with its comments in one transaction."""
+def list_comments(card_id: int):
+    """Load one card's persisted comments as ``ORDER BY id`` rows.
+
+    Comment IDs are allocated monotonically from the ``counters`` table, so ID
+    order is creation order: this keeps the insertion-order listing the
+    endpoint has always returned, while reading the durable rows for the card
+    instead of the process cache. The column list is explicit so a stored row
+    validates against exactly the ``CommentRead`` fields, mirroring
+    :func:`get_card`.
+    """
 
     connection = database.get_connection()
 
     try:
+        rows = execute_sql(
+            connection,
+            """
+            SELECT id, card_id, author, text
+            FROM comments
+            WHERE card_id = ?
+            ORDER BY id
+            """,
+            (card_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [dict(row) for row in rows]
+
+
+def delete_card(card_id: int) -> bool:
+    """Delete a card together with its comments in one transaction.
+
+    The parent card row is locked before its comments are removed, so the
+    delete serializes on the same lock :func:`create_comment` takes. PostgreSQL
+    ``DELETE FROM comments`` does not lock the parent row, so without the
+    explicit ``SELECT ... FOR UPDATE`` a concurrent comment insert could land
+    between the comment cleanup and the card delete and turn the delete into a
+    foreign-key error. SQLite reaches the same guarantee with ``BEGIN
+    IMMEDIATE``. Locking the parent first (card, then comments) also matches
+    :func:`create_comment`'s lock order, so the two never deadlock.
+
+    The rowcount of the ``cards`` delete still decides the outcome: a card
+    another worker already removed reports ``False`` (route 404).
+    """
+
+    connection = database.get_connection()
+    backend = backend_for(connection)
+
+    try:
         with connection:
+            if backend == database.SQLITE_BACKEND:
+                # Hold the write lock before the read so a later delete never
+                # races to upgrade a deferred transaction (see database).
+                if not connection.in_transaction:
+                    execute_sql(connection, "BEGIN IMMEDIATE")
+            else:
+                # PostgreSQL: lock the parent card row first so a concurrent
+                # create_comment cannot insert between the comment cleanup and
+                # the card delete.
+                execute_sql(
+                    connection,
+                    "SELECT id FROM cards WHERE id = ? FOR UPDATE",
+                    (card_id,),
+                )
+
             execute_sql(
                 connection,
                 "DELETE FROM comments WHERE card_id = ?",

@@ -563,6 +563,48 @@ def test_comment_authorship_and_cascade_deletion_over_http(
     assert client.get(f"/cards/{card_id}").status_code == 404
 
 
+def test_comment_for_a_database_deleted_card_is_404_not_500(
+    live_accounts,
+    live_client,
+):
+    """Batch D3 over HTTP on PostgreSQL: a stale cache cannot force an FK 500.
+
+    The comment route used to trust the per-process ``cards`` cache. Here the
+    card row is removed directly in PostgreSQL while this process still caches
+    it, so a comment must resolve through the durable row to the existing 404
+    contract rather than inserting against a gone parent and tripping the
+    foreign key.
+    """
+
+    client = live_client
+    client.headers["Authorization"] = (
+        f"Bearer {auth.issue_token(live_accounts.admin['id'])}"
+    )
+
+    card_id = client.post(
+        "/cards",
+        json={
+            "title": f"{live_accounts.prefix}-stale-comment",
+            "description": "Deleted in PostgreSQL but cached here",
+        },
+    ).json()["id"]
+
+    # Another worker removes the card directly, bypassing this process cache.
+    _execute("DELETE FROM comments WHERE card_id = ?", (card_id,))
+    _execute("DELETE FROM cards WHERE id = ?", (card_id,))
+    assert card_id in app_state.cards  # the stale mirror the old check trusted
+
+    response = client.post(
+        f"/cards/{card_id}/comments",
+        json={"text": f"{live_accounts.prefix}-late-note"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Card not found"}
+    assert client.get(f"/cards/{card_id}/comments").status_code == 404
+    assert _fetch("SELECT id FROM comments WHERE card_id = ?", (card_id,)) == []
+
+
 def test_login_rate_limiting_is_recorded_in_postgres(live_accounts, live_client):
     """Failed logins must lock the account using the real login_attempts table."""
 

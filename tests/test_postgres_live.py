@@ -441,6 +441,55 @@ def test_failed_card_insert_does_not_consume_a_counter(live_prefix):
     assert database.get_next_ids()[0] == before
 
 
+def test_comment_creation_is_authoritative_on_a_missing_parent(live_prefix):
+    # Batch D3 on the real backend: the parent-card check runs inside the same
+    # transaction as the INSERT. A card that does not exist makes the locked
+    # ``SELECT ... FOR UPDATE`` find no row, so the comment is an authoritative
+    # miss (None) -- never a foreign-key error -- and the transaction rolls back
+    # without consuming a comment ID. Nothing is written, so no cleanup is
+    # needed and unrelated rows are untouched.
+    missing_card_id = 99_999_999
+    before = database.get_next_ids()[1]
+
+    assert database.create_comment(
+        {
+            "id": 0,  # create_comment allocates its own ID.
+            "card_id": missing_card_id,
+            "author": "Live suite",
+            "text": f"{live_prefix}-ghost",
+        }
+    ) is None
+
+    assert database.get_next_ids()[1] == before
+    assert all(row["card_id"] != missing_card_id for row in database.load_comments())
+
+
+def test_comment_persists_then_is_removed_with_its_card(live_prefix):
+    # The happy path D3 must preserve: a comment on a durable card is listed
+    # from PostgreSQL and a card delete cascades it away.
+    card_id = database.create_card(card_payload(live_prefix, "commented"))
+    comment_id = database.create_comment(
+        {
+            "id": 0,
+            "card_id": card_id,
+            "author": "Live suite",
+            "text": f"{live_prefix}-note",
+        }
+    )
+
+    assert comment_id is not None
+    rows = [
+        row
+        for row in database.list_comments(card_id)
+        if row["id"] == comment_id
+    ]
+    assert [row["author"] for row in rows] == ["Live suite"]
+    assert rows[0]["text"] == f"{live_prefix}-note"
+
+    assert database.delete_card(card_id) is True
+    assert database.list_comments(card_id) == []
+
+
 def test_counter_allocation_is_unique_and_persists(live_prefix):
     first = database.create_card(card_payload(live_prefix, "first"))
     second = database.create_card(card_payload(live_prefix, "second"))
