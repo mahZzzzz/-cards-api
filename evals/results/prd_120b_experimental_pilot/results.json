@@ -1,0 +1,297 @@
+{
+  "evaluation": "prd-breakdown",
+  "mode": "live",
+  "label_status": "synthetic-unreviewed",
+  "generated_at": "2026-12-09T19:39:40+00:00",
+  "metadata": {
+    "dataset_path": "C:\\Users\\Asus\\Desktop\\cards-api\\evals\\prd_cases.jsonl",
+    "dataset_sha256": "823e503f1dfbb91e1e275162337c9001712c2cb11d66fecf43392ab861f82179",
+    "model_id": "openai/gpt-oss-120b",
+    "python_version": "3.12.0",
+    "prompt_source": "evals.prd_eval.build_experimental_messages"
+  },
+  "config": {
+    "case_ids": [
+      "PRD-EN-01",
+      "PRD-EN-02"
+    ],
+    "cases": 2,
+    "repeats": 1,
+    "retries": 0,
+    "temperature": 0,
+    "max_completion_tokens": 8192,
+    "prompt_variant": "experimental"
+  },
+  "results": [
+    {
+      "case_id": "PRD-EN-01",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "f230ef7ff353229d00af5b85f12c79c30cb53601716d5642b98866a1e5a5a7d0",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement password reset request",
+            "goal": "Allow users to request a password reset email.",
+            "acceptance_criteria": [
+              "User can submit a password reset request using a registered email address.",
+              "System sends a password reset email containing a unique reset link.",
+              "If the email is not associated with an account, a generic success response is returned to avoid enumeration."
+            ],
+            "dependencies": [
+              "User account storage",
+              "Email delivery service"
+            ],
+            "prd_section": "Page 1 - Password reset request",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Implement reset link expiration",
+            "goal": "Ensure password reset links become invalid after 30 minutes.",
+            "acceptance_criteria": [
+              "Reset link is valid for exactly 30 minutes from generation time.",
+              "Attempting to use an expired link results in an error message indicating the link has expired.",
+              "Expired links cannot be used to reset the password."
+            ],
+            "dependencies": [
+              "Password reset request implementation"
+            ],
+            "prd_section": "Page 1 - Reset link expiration",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": [
+          "Email content format and template are not specified.",
+          "Rate limiting for password reset requests is not defined.",
+          "Handling of multiple concurrent reset requests for the same user is unclear."
+        ]
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-01",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                1
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 0.9445,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": true,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    },
+    {
+      "case_id": "PRD-EN-02",
+      "language": "en",
+      "category": "single_requirement",
+      "repeat": 1,
+      "attempts": 1,
+      "prompt_sha256": "b9463752d718cb5b7423fd59e9985a7bdb1603edb80991698e8cc2937790061d",
+      "candidate": {
+        "cards": [
+          {
+            "title": "Implement attachment upload size validation",
+            "goal": "Enforce a maximum attachment size of 10 MB during upload.",
+            "acceptance_criteria": [
+              "Uploading a file of 10 MB or less succeeds.",
+              "File size is measured accurately before storage.",
+              "Successful upload returns a 200 OK (or equivalent success) response."
+            ],
+            "dependencies": [],
+            "prd_section": "Page 2 - Attachment size limit",
+            "possible_duplicate": false
+          },
+          {
+            "title": "Reject oversized attachments with error",
+            "goal": "Return a clear error when a file larger than 10 MB is uploaded.",
+            "acceptance_criteria": [
+              "Uploading a file larger than 10 MB is rejected.",
+              "Response includes an error message indicating the size limit was exceeded.",
+              "Error response uses an appropriate HTTP status code (e.g., 400 Bad Request)."
+            ],
+            "dependencies": [
+              "Implement attachment upload size validation"
+            ],
+            "prd_section": "Page 2 - Attachment size limit",
+            "possible_duplicate": false
+          }
+        ],
+        "ambiguities": [
+          "Exact wording of the error message for oversized files is not specified.",
+          "The API endpoint or UI component for attachment upload is not defined.",
+          "Supported file types and any additional validation rules are not mentioned.",
+          "Storage backend details (e.g., cloud, local) are missing.",
+          "Behavior for files exactly 10 MB (inclusive/exclusive) is not clarified."
+        ]
+      },
+      "error_type": null,
+      "score": {
+        "case_id": "PRD-EN-02",
+        "language": "en",
+        "category": "single_requirement",
+        "schema": {
+          "valid": true,
+          "errors": []
+        },
+        "card_count": {
+          "actual": 2,
+          "min": 1,
+          "max": 2,
+          "in_range": true
+        },
+        "requirement_coverage": {
+          "expected": [
+            "R1"
+          ],
+          "covered": [
+            "R1"
+          ],
+          "missing": [],
+          "coverage": 1.0,
+          "details": [
+            {
+              "requirement_id": "R1",
+              "must_have": true,
+              "pages": [
+                2
+              ],
+              "card_indexes": [
+                1
+              ],
+              "covered": true
+            }
+          ]
+        },
+        "testability": {
+          "cards": 2,
+          "average_score": 0.9445,
+          "card_scores": [
+            {
+              "card_index": 0,
+              "score": 1.0,
+              "criteria_count": 3,
+              "testable_criteria": 3,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            },
+            {
+              "card_index": 1,
+              "score": 0.8889,
+              "criteria_count": 3,
+              "testable_criteria": 2,
+              "vague_criteria": 0,
+              "flags": {
+                "checkable_actions": true,
+                "measurable_language": false,
+                "no_vague_terms": true
+              }
+            }
+          ]
+        },
+        "page_attribution": {
+          "cards": 2,
+          "attributed": 2,
+          "valid": 2,
+          "accuracy": 1.0,
+          "citation_coverage": 1.0,
+          "invalid": []
+        },
+        "ambiguity": {
+          "expected": [],
+          "covered": [],
+          "missing": [],
+          "coverage": null,
+          "details": []
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "cases": 2,
+    "schema_valid": 2,
+    "schema_valid_rate": 1.0,
+    "requirement_coverage": 1.0,
+    "testability": 0.9445,
+    "page_attribution": 1.0,
+    "ambiguity": null,
+    "card_count_in_range": 2,
+    "card_count_in_range_rate": 1.0
+  }
+}
