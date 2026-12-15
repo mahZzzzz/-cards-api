@@ -227,40 +227,46 @@ app.include_router(cards_router)
         404: {"description": "Card not found"}
     }
 )
-async def create_comment(
+def create_comment(
     card_id: int,
     comment: CommentCreate,
     _user: dict = Depends(get_current_user),
 ):
     global next_comment_id
 
-    if card_id not in cards:
-        raise HTTPException(
-            status_code=404,
-            detail="Card not found"
+    # The existence check, the INSERT and the cache publish form one locked
+    # section: now that the card routes run on the threadpool, a concurrent
+    # DELETE could otherwise slip between the check and the INSERT and trip
+    # the foreign key. The lock restores the ordering the event loop used to
+    # provide.
+    with state.lock:
+        if card_id not in cards:
+            raise HTTPException(
+                status_code=404,
+                detail="Card not found"
+            )
+
+        # The repository allocates the ID atomically; the submitted candidate
+        # is only kept for backward compatibility with the payload shape.
+        comment_id = database.create_comment(
+            {
+                "id": state.next_comment_id,
+                "card_id": card_id,
+                "author": _user["username"],
+                "text": comment.text,
+            }
         )
 
-    # The repository allocates the ID atomically; the submitted candidate is
-    # only kept for backward compatibility with the payload shape.
-    comment_id = database.create_comment(
-        {
-            "id": state.next_comment_id,
-            "card_id": card_id,
-            "author": _user["username"],
-            "text": comment.text,
-        }
-    )
+        new_comment = CommentRead(
+            id=comment_id,
+            card_id=card_id,
+            author=_user["username"],
+            text=comment.text,
+        )
 
-    new_comment = CommentRead(
-        id=comment_id,
-        card_id=card_id,
-        author=_user["username"],
-        text=comment.text,
-    )
-
-    comments[new_comment.id] = new_comment
-    state.next_comment_id = max(state.next_comment_id, new_comment.id) + 1
-    next_comment_id = state.next_comment_id
+        comments[new_comment.id] = new_comment
+        state.next_comment_id = max(state.next_comment_id, new_comment.id) + 1
+        next_comment_id = state.next_comment_id
 
     return new_comment
 
@@ -272,7 +278,7 @@ async def create_comment(
         404: {"description": "Card not found"}
     }
 )
-async def list_comments(
+def list_comments(
     card_id: int,
     _user: dict = Depends(get_current_user),
 ):
@@ -282,7 +288,13 @@ async def list_comments(
             detail="Card not found"
         )
 
-    return [comment for comment in comments.values() if comment.card_id == card_id]
+    # The snapshot detaches the values under the shared cache lock, so a
+    # threaded writer can never resize the dict mid-iteration.
+    return [
+        comment
+        for comment in state.snapshot_comments()
+        if comment.card_id == card_id
+    ]
 
 
 
@@ -361,19 +373,24 @@ async def preview_prd(
                 )
             )
 
-        # OCR counts against both the PRD and OCR quotas atomically.
-        _enforce_ai_quota(_user, quotas)
+        # OCR counts against both the PRD and OCR quotas atomically. The
+        # quota gate opens a database connection, so it runs on the
+        # threadpool like every other blocking section.
+        await run_in_threadpool(_enforce_ai_quota, _user, quotas)
 
         try:
+            # The cache snapshot also moves off the loop: card writes run on
+            # the threadpool now and iterate the same store under the lock.
+            existing_cards = [
+                card.model_dump()
+                for card in await run_in_threadpool(state.snapshot_cards)
+            ]
 
             breakdown = await run_in_threadpool(
                 generate_prd_breakdown,
                 str(pdf_path),
                 use_ocr,
-                existing_cards=[
-                    card.model_dump()
-                    for card in cards.values()
-                ],
+                existing_cards=existing_cards,
             )
 
         except PdfLimitError as error:
@@ -439,7 +456,10 @@ async def assistant_chat(
             detail="Message cannot be empty",
         )
 
-    _enforce_ai_quota(
+    # The quota gate hits the database; keep it off the event loop like the
+    # provider call below it.
+    await run_in_threadpool(
+        _enforce_ai_quota,
         _user,
         [
             (
@@ -452,7 +472,7 @@ async def assistant_chat(
 
     current_cards = [
         card.model_dump(mode="json")
-        for card in cards.values()
+        for card in await run_in_threadpool(state.snapshot_cards)
     ]
 
     try:

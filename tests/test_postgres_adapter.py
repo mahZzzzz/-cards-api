@@ -277,7 +277,7 @@ def install_fake_psycopg(monkeypatch, *, error=None):
     connect_calls = []
     connections = []
 
-    def connect(url):
+    def connect(url, **kwargs):
         connect_calls.append(url)
 
         if error is not None:
@@ -446,7 +446,7 @@ def test_initialize_database_never_creates_postgres_schema(monkeypatch):
     )
 
     module = types.ModuleType("psycopg")
-    module.connect = lambda url: connection
+    module.connect = lambda url, **kwargs: connection
     monkeypatch.setitem(sys.modules, "psycopg", module)
 
     assert database.initialize_database() is None
@@ -458,3 +458,36 @@ def test_initialize_database_never_creates_postgres_schema(monkeypatch):
         sql.strip().upper().startswith("SELECT") for sql in statements
     )
     assert connection.closed is True
+
+
+def test_open_postgres_connection_bounds_the_connect_wait(monkeypatch):
+    """Batch C: every PostgreSQL connect carries the bounded timeout.
+
+    A black-holed host must not park a request worker thread (or the
+    startup preflight) indefinitely, so the timeout keyword is pinned to
+    the module constant.
+    """
+
+    configure_postgres(monkeypatch)
+
+    recorded = {}
+    module = types.ModuleType("psycopg")
+
+    def connect(url, **kwargs):
+        recorded["url"] = url
+        recorded.update(kwargs)
+        return FakeConnection(FakeCursor())
+
+    module.connect = connect
+    monkeypatch.setitem(sys.modules, "psycopg", module)
+
+    connection = database.get_connection()
+
+    try:
+        assert recorded["url"] == "postgresql://user@localhost/cards"
+        assert (
+            recorded["connect_timeout"]
+            == database.POSTGRES_CONNECT_TIMEOUT_SECONDS
+        )
+    finally:
+        connection.close()

@@ -6,7 +6,18 @@ interim step before the Cards/Repository refactor, so the semantics match
 the previous module-level state in ``app/main.py`` exactly.
 
 Counters live here so production code never reads a stale copy of them.
+
+Concurrency contract: database-backed routes run on the threadpool, so the
+event loop no longer serialises their cache mutations. Every compound
+check-then-act sequence (validate, persist, publish) holds ``lock`` for its
+whole section, which restores the previous total ordering, and every
+iteration over the stores goes through the snapshot helpers. The event-loop
+thread must never take ``lock`` or touch the stores directly: writers hold
+it across a database round-trip, so waiting for it on the loop would
+reintroduce exactly the blocking this avoids.
 """
+
+import threading
 
 import database
 from app.models import CardRead, CommentRead
@@ -14,6 +25,12 @@ from app.models import CardRead, CommentRead
 
 # Temporary in-memory storage
 comments: dict[int, CommentRead] = {}
+
+# Guards compound mutations of, and every iteration over, the stores and
+# counters below. Re-entrant so service helpers can nest inside a caller's
+# critical section. Single atomic dict lookups (``cards.get``) stay safe
+# under the GIL without it.
+lock = threading.RLock()
 
 
 class _CardsDict(dict):
@@ -55,3 +72,21 @@ def reload():
     next_card_id, next_comment_id = database.get_next_ids()
 
     return next_card_id, next_comment_id
+
+
+def snapshot_cards() -> list[CardRead]:
+    """Return a detached list of the cached cards, taken under the lock.
+
+    Callers on any thread may iterate the result safely while writers
+    mutate the store.
+    """
+
+    with lock:
+        return list(cards.values())
+
+
+def snapshot_comments() -> list[CommentRead]:
+    """Return a detached list of the cached comments, taken under the lock."""
+
+    with lock:
+        return list(comments.values())

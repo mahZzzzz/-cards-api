@@ -62,6 +62,12 @@ POSTGRES_REQUIRED_TABLES = (
     "users",
 )
 
+# Upper bound for one PostgreSQL connection attempt, in seconds. libpq waits
+# indefinitely by default, so an unreachable host would otherwise occupy a
+# request worker thread (or stall the startup preflight) on every operation.
+# Statements already running on an established connection are unaffected.
+POSTGRES_CONNECT_TIMEOUT_SECONDS = 10
+
 
 class DatabaseConfigurationError(RuntimeError):
     """The selected database configuration is invalid or unsupported."""
@@ -256,7 +262,9 @@ def _open_postgres_connection(url: str):
 
     The driver is imported lazily so SQLite runs never need psycopg. Neither
     the URL nor driver error text is echoed, because connection errors can
-    contain deployment details.
+    contain deployment details. The connect attempt is bounded by
+    ``POSTGRES_CONNECT_TIMEOUT_SECONDS`` so request-path workers and the
+    startup preflight cannot hang indefinitely on an unreachable host.
     """
 
     try:
@@ -269,7 +277,10 @@ def _open_postgres_connection(url: str):
         ) from error
 
     try:
-        raw_connection = psycopg.connect(_postgres_driver_url(url))
+        raw_connection = psycopg.connect(
+            _postgres_driver_url(url),
+            connect_timeout=POSTGRES_CONNECT_TIMEOUT_SECONDS,
+        )
     except Exception as error:
         raise DatabaseConfigurationError(
             "Could not open the configured PostgreSQL connection "

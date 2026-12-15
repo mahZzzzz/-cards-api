@@ -3,6 +3,11 @@
 Only transport concerns live here: authentication, authorization, HTTP
 status/detail mapping and security audit events. Business rules stay in
 ``app.cards.service`` and persistence in ``app.cards.repository``.
+
+The handlers are deliberately synchronous ``def``: FastAPI runs sync routes
+on the worker threadpool, so a slow SQLite or PostgreSQL call inside the
+service/repository never blocks the event loop. None of them awaits, so the
+conversion is a pure deployment change.
 """
 
 import logging
@@ -23,7 +28,7 @@ router = APIRouter()
     response_model=CardRead,
     status_code=status.HTTP_201_CREATED
 )
-async def create_card(
+def create_card(
     card: CardCreate,
     _user: dict = Depends(get_current_user),
 ):
@@ -31,7 +36,7 @@ async def create_card(
 
 
 @router.get("/cards", response_model=list[CardRead])
-async def list_cards(
+def list_cards(
     _user: dict = Depends(get_current_user),
 ):
     return card_service.list_cards()
@@ -44,7 +49,7 @@ async def list_cards(
         404: {"description": "Card not found"}
     }
 )
-async def read_card(
+def read_card(
     card_id: int,
     _user: dict = Depends(get_current_user),
 ):
@@ -64,7 +69,7 @@ async def read_card(
         404: {"description": "Card not found"}
     }
 )
-async def delete_card(
+def delete_card(
     card_id: int,
     request: Request,
     user: dict = Depends(require_admin),
@@ -107,7 +112,7 @@ async def delete_card(
         422: {"description": "Invalid request data"}
     }
 )
-async def update_card(
+def update_card(
     card_id: int,
     update: CardUpdate,
     _user: dict = Depends(get_current_user),

@@ -38,28 +38,32 @@ def create_card(payload: CardCreate) -> CardRead:
 
     The repository allocates the ID atomically from the persistent counter.
     The candidate ID only keeps the serialized payload backward compatible.
+    The whole persist-then-publish section runs under the shared state lock
+    because routes execute on the threadpool; the lock restores the total
+    ordering the event loop used to provide implicitly.
     """
 
-    card_id = repository.create_card(
-        {
-            "id": state.next_card_id,
-            "title": payload.title,
-            "description": payload.description,
-            "status": CardStatus.SPEC.value,
-            "assignee": payload.assignee,
-        }
-    )
+    with state.lock:
+        card_id = repository.create_card(
+            {
+                "id": state.next_card_id,
+                "title": payload.title,
+                "description": payload.description,
+                "status": CardStatus.SPEC.value,
+                "assignee": payload.assignee,
+            }
+        )
 
-    new_card = CardRead(
-        id=card_id,
-        title=payload.title,
-        description=payload.description,
-        status=CardStatus.SPEC,
-        assignee=payload.assignee,
-    )
+        new_card = CardRead(
+            id=card_id,
+            title=payload.title,
+            description=payload.description,
+            status=CardStatus.SPEC,
+            assignee=payload.assignee,
+        )
 
-    state.cards[new_card.id] = new_card
-    state.next_card_id = max(state.next_card_id, new_card.id) + 1
+        state.cards[new_card.id] = new_card
+        state.next_card_id = max(state.next_card_id, new_card.id) + 1
 
     return new_card
 
@@ -67,7 +71,7 @@ def create_card(payload: CardCreate) -> CardRead:
 def list_cards() -> list[CardRead]:
     """Return cached cards in insertion order."""
 
-    return list(state.cards.values())
+    return state.snapshot_cards()
 
 
 def get_card(card_id: int) -> CardRead:
@@ -82,39 +86,45 @@ def get_card(card_id: int) -> CardRead:
 
 
 def update_card(card_id: int, update: CardUpdate) -> CardRead:
-    """Apply a partial update after validating workflow and null rules."""
+    """Apply a partial update after validating workflow and null rules.
 
-    current_card = state.cards.get(card_id)
+    Validation, persistence and the cache publish share one locked section:
+    without it a concurrent delete could be undone by the UPSERT, reviving
+    the card, or two transitions could both validate against stale state.
+    """
 
-    if current_card is None:
-        raise CardNotFound(card_id)
+    with state.lock:
+        current_card = state.cards.get(card_id)
 
-    changes = update.model_dump(exclude_unset=True)
+        if current_card is None:
+            raise CardNotFound(card_id)
 
-    if "status" in changes:
-        new_status = changes["status"]
+        changes = update.model_dump(exclude_unset=True)
 
-        if new_status is None:
-            raise NullFieldError("status")
+        if "status" in changes:
+            new_status = changes["status"]
 
-        if new_status != current_card.status:
-            allowed = ALLOWED_TRANSITIONS[current_card.status]
+            if new_status is None:
+                raise NullFieldError("status")
 
-            if new_status not in allowed:
-                raise IllegalTransition(new_status)
+            if new_status != current_card.status:
+                allowed = ALLOWED_TRANSITIONS[current_card.status]
 
-    if "title" in changes and changes["title"] is None:
-        raise NullFieldError("title")
+                if new_status not in allowed:
+                    raise IllegalTransition(new_status)
 
-    if "description" in changes and changes["description"] is None:
-        raise NullFieldError("description")
+        if "title" in changes and changes["title"] is None:
+            raise NullFieldError("title")
 
-    updated_data = current_card.model_dump()
-    updated_data.update(changes)
+        if "description" in changes and changes["description"] is None:
+            raise NullFieldError("description")
 
-    updated_card = CardRead.model_validate(updated_data)
-    repository.save_card(updated_card.model_dump(mode="json"))
-    state.cards[card_id] = updated_card
+        updated_data = current_card.model_dump()
+        updated_data.update(changes)
+
+        updated_card = CardRead.model_validate(updated_data)
+        repository.save_card(updated_card.model_dump(mode="json"))
+        state.cards[card_id] = updated_card
 
     return updated_card
 
@@ -122,18 +132,19 @@ def update_card(card_id: int, update: CardUpdate) -> CardRead:
 def delete_card(card_id: int) -> None:
     """Delete the card and its comments, persisting before evicting."""
 
-    if card_id not in state.cards:
-        raise CardNotFound(card_id)
+    with state.lock:
+        if card_id not in state.cards:
+            raise CardNotFound(card_id)
 
-    repository.delete_card(card_id)
+        repository.delete_card(card_id)
 
-    to_delete = [
-        comment_id
-        for comment_id, comment in state.comments.items()
-        if comment.card_id == card_id
-    ]
+        to_delete = [
+            comment_id
+            for comment_id, comment in state.comments.items()
+            if comment.card_id == card_id
+        ]
 
-    for comment_id in to_delete:
-        del state.comments[comment_id]
+        for comment_id in to_delete:
+            del state.comments[comment_id]
 
-    del state.cards[card_id]
+        del state.cards[card_id]

@@ -107,7 +107,7 @@ def install_fake_psycopg(monkeypatch, *, connection=None, connect_error=None):
     module = types.ModuleType("psycopg")
     connect_urls = []
 
-    def connect(url):
+    def connect(url, **kwargs):
         connect_urls.append(url)
 
         if connect_error is not None:
