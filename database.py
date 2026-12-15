@@ -688,6 +688,12 @@ def save_card(card: dict):
     return _repository().save_card(card)
 
 
+def update_card(card_id: int, transform):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().update_card(card_id, transform)
+
+
 def load_cards():
     """Backward-compatible wrapper for the cards repository."""
 

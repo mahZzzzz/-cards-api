@@ -4,11 +4,15 @@ Connections and the database path stay owned by :mod:`database`: every
 operation calls ``database.get_connection()`` so the ``DB_PATH`` monkeypatch
 used by the test suite keeps working. Counters are shared with the rest of
 the application and live in the ``counters`` table; allocation is atomic so
-concurrent writers never reuse an ID.
+concurrent writers never reuse an ID. Card mutation goes through
+:func:`update_card`, which reads, validates and writes back in one locked
+transaction using an ``UPDATE`` (never :func:`save_card`'s UPSERT) so the
+database—not the per-process cache—decides what a write sees and whether the
+row still exists.
 """
 
 import database
-from app.sql import execute as execute_sql
+from app.sql import backend_for, execute as execute_sql
 
 
 def create_card(card: dict):
@@ -81,6 +85,80 @@ def save_card(card: dict):
             )
     finally:
         connection.close()
+
+
+def update_card(card_id: int, transform):
+    """Atomically transform the persisted card and write it back with UPDATE.
+
+    ``transform`` receives the current persisted row as a dict and returns the
+    next values as a dict, or raises a domain error to abort. The read, the
+    transform and the write share one transaction so no other worker can slip
+    a delete or a competing transition between them: SQLite opens the section
+    with ``BEGIN IMMEDIATE`` (the same helper the counters use) and PostgreSQL
+    locks the row with ``SELECT ... FOR UPDATE``. This makes the whole
+    read → validate → update sequence authoritative across processes rather
+    than relying on the in-process ``state.lock``.
+
+    The write is a plain ``UPDATE ... WHERE id`` and never :func:`save_card`'s
+    UPSERT, so a card another worker deleted stays deleted: an update whose
+    target row has vanished reports ``None`` instead of re-inserting it.
+
+    Returns the persisted row dict, or ``None`` when the card does not exist
+    or disappeared before the transaction could lock it.
+    """
+
+    connection = database.get_connection()
+    backend = backend_for(connection)
+
+    try:
+        with connection:
+            if backend == database.SQLITE_BACKEND:
+                # Take the write lock before the read so a later UPDATE never
+                # races to upgrade a deferred transaction (see database).
+                if not connection.in_transaction:
+                    execute_sql(connection, "BEGIN IMMEDIATE")
+
+            # FOR UPDATE locks the row only on PostgreSQL; SQLite relies on
+            # the immediate transaction lock above, so the clause is omitted.
+            select_sql = (
+                "SELECT id, title, description, status, assignee "
+                "FROM cards WHERE id = ?"
+            )
+
+            if backend != database.SQLITE_BACKEND:
+                select_sql += " FOR UPDATE"
+
+            row = execute_sql(connection, select_sql, (card_id,)).fetchone()
+
+            if row is None:
+                return None
+
+            updated = dict(transform(dict(row)))
+
+            cursor = execute_sql(
+                connection,
+                """
+                UPDATE cards
+                SET title = ?, description = ?, status = ?, assignee = ?
+                WHERE id = ?
+                """,
+                (
+                    updated["title"],
+                    updated["description"],
+                    updated["status"],
+                    updated.get("assignee"),
+                    card_id,
+                ),
+            )
+    finally:
+        connection.close()
+
+    # The DELETE/UPDATE rowcount, not the cache, is the authority on whether
+    # the row survived to be written.
+    if cursor.rowcount == 0:
+        return None
+
+    return updated
 
 
 def load_cards():

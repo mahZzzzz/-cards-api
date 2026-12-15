@@ -166,7 +166,7 @@ def test_update_card_route_keeps_database_write_off_the_loop(
     response, health_seconds = _blocking_probe(
         monkeypatch,
         card_repository,
-        "save_card",
+        "update_card",
         fire,
         bearer_headers(admin_token),
     )
@@ -463,7 +463,8 @@ def test_concurrent_update_and_delete_cannot_resurrect_a_card(
 
     assert outcomes["delete"] == 204
     # The update either fully preceded the delete or got 404 after it; the
-    # save_card UPSERT can never re-create the row once the delete won.
+    # database-authoritative UPDATE (never a UPSERT) can never re-create the
+    # row once the delete won.
     assert outcomes["patch"] in (200, 404), outcomes
     assert card_id not in state.cards
     assert card_id not in {row["id"] for row in database.load_cards()}

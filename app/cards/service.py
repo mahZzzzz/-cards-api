@@ -2,11 +2,14 @@
 
 This module deliberately has no HTTP imports: it raises small domain errors
 that the router maps to the existing status codes and detail strings. Card
-reads (``get_card`` and ``list_cards``) come from the persisted rows, so they
-are correct even when this process cache is stale. Mutations still persist
-before touching the cache, matching the previous route-level behaviour; the
-cache stays a write-through mirror for the comment, PRD and assistant paths
-until later batches retire it.
+reads (``get_card`` and ``list_cards``) and card mutations (``update_card`` and
+``delete_card``) all work from the persisted rows, so they stay correct across
+independent workers even when this process cache is stale. An update validates
+and writes back through :func:`app.cards.repository.update_card`, an atomic
+UPDATE that never resurrects a deleted card; a delete reports success only from
+the real ``DELETE`` rowcount. The cache is still updated write-through after a
+successful write for the comment, PRD and assistant paths that read it until
+later batches retire it.
 """
 
 from app import state
@@ -99,58 +102,99 @@ def get_card(card_id: int) -> CardRead:
     return CardRead.model_validate(row)
 
 
-def update_card(card_id: int, update: CardUpdate) -> CardRead:
-    """Apply a partial update after validating workflow and null rules.
+def _validated_update(row: dict, changes: dict) -> dict:
+    """Validate a partial update against the persisted row, then build the next.
 
-    Validation, persistence and the cache publish share one locked section:
-    without it a concurrent delete could be undone by the UPSERT, reviving
-    the card, or two transitions could both validate against stale state.
+    The same null-field and workflow rules the cache-based path enforced are now
+    applied to the durable row read inside the update transaction: an explicit
+    null still raises ``NullFieldError``, and a status change is checked against
+    the current persisted status so a stale transition is rejected with
+    ``IllegalTransition``. The router maps both errors to the existing 422/409
+    responses. Returning the values in ``json`` mode keeps the persisted shape
+    identical to the previous UPSERT.
     """
 
-    with state.lock:
-        current_card = state.cards.get(card_id)
+    current_card = CardRead.model_validate(row)
 
-        if current_card is None:
+    if "status" in changes:
+        new_status = changes["status"]
+
+        if new_status is None:
+            raise NullFieldError("status")
+
+        if new_status != current_card.status:
+            allowed = ALLOWED_TRANSITIONS[current_card.status]
+
+            if new_status not in allowed:
+                raise IllegalTransition(new_status)
+
+    if "title" in changes and changes["title"] is None:
+        raise NullFieldError("title")
+
+    if "description" in changes and changes["description"] is None:
+        raise NullFieldError("description")
+
+    updated_data = current_card.model_dump()
+    updated_data.update(changes)
+
+    return CardRead.model_validate(updated_data).model_dump(mode="json")
+
+
+def update_card(card_id: int, update: CardUpdate) -> CardRead:
+    """Apply a partial update to the persisted card, not the process cache.
+
+    The whole read → validate → update sequence runs inside
+    :func:`app.cards.repository.update_card` as a single ``UPDATE``
+    transaction, so the outcome is decided by the durable row and stays safe
+    across independent workers rather than relying only on ``state.lock``.
+    Because the write is an ``UPDATE`` (never ``save_card``'s UPSERT), a card
+    another worker deleted is reported as missing instead of being resurrected,
+    and a transition is validated against the current persisted status, never a
+    stale cached one. The cache publish stays under the lock so this process's
+    mirror cannot tear or be overwritten out of order by a concurrent delete.
+
+    A validation error propagates after the transaction has rolled back, so the
+    persisted row and the cache are left untouched.
+    """
+
+    changes = update.model_dump(exclude_unset=True)
+
+    with state.lock:
+        persisted = repository.update_card(
+            card_id,
+            lambda row: _validated_update(row, changes),
+        )
+
+        if persisted is None:
             raise CardNotFound(card_id)
 
-        changes = update.model_dump(exclude_unset=True)
-
-        if "status" in changes:
-            new_status = changes["status"]
-
-            if new_status is None:
-                raise NullFieldError("status")
-
-            if new_status != current_card.status:
-                allowed = ALLOWED_TRANSITIONS[current_card.status]
-
-                if new_status not in allowed:
-                    raise IllegalTransition(new_status)
-
-        if "title" in changes and changes["title"] is None:
-            raise NullFieldError("title")
-
-        if "description" in changes and changes["description"] is None:
-            raise NullFieldError("description")
-
-        updated_data = current_card.model_dump()
-        updated_data.update(changes)
-
-        updated_card = CardRead.model_validate(updated_data)
-        repository.save_card(updated_card.model_dump(mode="json"))
+        updated_card = CardRead.model_validate(persisted)
         state.cards[card_id] = updated_card
 
     return updated_card
 
 
 def delete_card(card_id: int) -> None:
-    """Delete the card and its comments, persisting before evicting."""
+    """Delete the card and its comments, trusting the database rowcount.
+
+    The result comes from the actual ``DELETE`` the repository reports, not
+    from this process's cache membership: a card another worker already removed
+    is reported missing (so the route answers 404) instead of returning a
+    misleading success, and a card this process never cached still deletes. The
+    cache eviction is kept, under the lock, for the comment, PRD and assistant
+    paths that still read it, and a stale mirror of an already-gone card is
+    evicted so it cannot linger as a ghost.
+    """
 
     with state.lock:
-        if card_id not in state.cards:
-            raise CardNotFound(card_id)
+        deleted = repository.delete_card(card_id)
 
-        repository.delete_card(card_id)
+        # Evict the write-through mirror whether or not this call removed the
+        # row: a zero rowcount means the durable card is already gone, so a
+        # stale local copy (and any cached comments for it) must not linger as
+        # a ghost. An exception from the repository never reaches this point,
+        # so a failed delete leaves the cache untouched.
+        state.cards.pop(card_id, None)
 
         to_delete = [
             comment_id
@@ -161,4 +205,5 @@ def delete_card(card_id: int) -> None:
         for comment_id in to_delete:
             del state.comments[comment_id]
 
-        del state.cards[card_id]
+        if not deleted:
+            raise CardNotFound(card_id)

@@ -103,10 +103,10 @@ def test_update_missing_card_raises_not_found():
 def test_update_does_not_touch_cache_when_persistence_fails(monkeypatch):
     card = create()
 
-    def fail(_card):
+    def fail(_card_id, _transform):
         raise RuntimeError("database write failed")
 
-    monkeypatch.setattr(repository, "save_card", fail)
+    monkeypatch.setattr(repository, "update_card", fail)
 
     with pytest.raises(RuntimeError):
         service.update_card(card.id, CardUpdate(status="ready"))
