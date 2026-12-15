@@ -1,8 +1,10 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from app.auth import (
     ensure_bootstrap_admin,
     get_current_user,
@@ -37,6 +39,9 @@ from schemas import Breakdown
 
 from pydantic import BaseModel, Field
 from assistant_service import answer_board_request
+
+
+logger = logging.getLogger(__name__)
 
 
 # AI quotas are per authenticated user and independent of login lockouts.
@@ -91,6 +96,10 @@ PRODUCTION_CONTENT_SECURITY_POLICY = (
     "default-src 'none'; frame-ancestors 'none'"
 )
 
+# The only client-visible text for an unhandled exception. Exception
+# messages, SQL, paths and tracebacks must never appear in this body.
+INTERNAL_ERROR_DETAIL = "Internal server error."
+
 
 def get_environment(value: str | None = None) -> str:
     """Return the validated runtime environment.
@@ -121,6 +130,23 @@ def _docs_settings(environment: str) -> dict:
         }
 
     return {}
+
+
+def _unhandled_error_headers(environment: str) -> dict:
+    """Security headers for a response built outside the middleware stack.
+
+    Starlette's ServerErrorMiddleware renders the catch-all handler's
+    response after the HTTP middleware has already unwound with the
+    exception, so ``add_security_headers`` never sees it. The same header
+    set must therefore be attached directly, including the production CSP.
+    """
+
+    headers = dict(SECURITY_HEADERS)
+
+    if environment == PRODUCTION:
+        headers["Content-Security-Policy"] = PRODUCTION_CONTENT_SECURITY_POLICY
+
+    return headers
 
 
 def create_app(environment: str | None = None) -> FastAPI:
@@ -162,6 +188,34 @@ def create_app(environment: str | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization"],
     )
+
+    # M-13 Build A: every unexpected exception fails closed. Starlette routes
+    # only exceptions that no route or handled-error path consumed here, so
+    # the existing 401/403/404/409/413/422/429/503 contracts are untouched.
+    # The client gets one fixed generic body; the full traceback goes to the
+    # internal application log; and exactly one audit event is emitted,
+    # recording only the exception's type name — never its message (the N-2
+    # llm.py convention, kept by log_security_event's bounds).
+    @application.exception_handler(Exception)
+    async def handle_unhandled_exception(request: Request, exc: Exception):
+        logger.exception(
+            "Unhandled exception during %s request", request.method
+        )
+
+        log_security_event(
+            "request.unhandled_error",
+            outcome="failure",
+            request=request,
+            status=500,
+            level=logging.ERROR,
+            error_type=type(exc).__name__,
+        )
+
+        return JSONResponse(
+            status_code=500,
+            content={"detail": INTERNAL_ERROR_DETAIL},
+            headers=_unhandled_error_headers(environment),
+        )
 
     return application
 
