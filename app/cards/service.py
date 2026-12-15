@@ -1,9 +1,12 @@
 """Cards business rules.
 
 This module deliberately has no HTTP imports: it raises small domain errors
-that the router maps to the existing status codes and detail strings. The
-in-memory cache stays authoritative for reads, and every mutation persists
-before touching it, matching the previous route-level behaviour.
+that the router maps to the existing status codes and detail strings. Card
+reads (``get_card`` and ``list_cards``) come from the persisted rows, so they
+are correct even when this process cache is stale. Mutations still persist
+before touching the cache, matching the previous route-level behaviour; the
+cache stays a write-through mirror for the comment, PRD and assistant paths
+until later batches retire it.
 """
 
 from app import state
@@ -69,20 +72,31 @@ def create_card(payload: CardCreate) -> CardRead:
 
 
 def list_cards() -> list[CardRead]:
-    """Return cached cards in insertion order."""
+    """Return the persisted cards in creation order.
 
-    return state.snapshot_cards()
+    The database is authoritative, so a card committed by another connection
+    or process is listed even when this process cache has never seen it.
+    """
+
+    return [
+        CardRead.model_validate(row) for row in repository.list_cards()
+    ]
 
 
 def get_card(card_id: int) -> CardRead:
-    """Return one cached card or raise CardNotFound."""
+    """Return one persisted card or raise CardNotFound.
 
-    card = state.cards.get(card_id)
+    The row is read from the database rather than the cache, so a card that
+    another connection deleted is reported missing instead of being served
+    from a stale mirror.
+    """
 
-    if card is None:
+    row = repository.get_card(card_id)
+
+    if row is None:
         raise CardNotFound(card_id)
 
-    return card
+    return CardRead.model_validate(row)
 
 
 def update_card(card_id: int, update: CardUpdate) -> CardRead:

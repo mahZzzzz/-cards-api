@@ -99,6 +99,45 @@ def load_cards():
     return [dict(row) for row in rows]
 
 
+def list_cards():
+    """Load every persisted card as ``ORDER BY id`` rows.
+
+    Card IDs are allocated monotonically from the ``counters`` table, so ID
+    order is creation order: this keeps the insertion-order listing the
+    endpoint has always returned, while reading the durable rows instead of
+    the process cache.
+    """
+
+    return load_cards()
+
+
+def get_card(card_id: int):
+    """Load one persisted card by ID, or return ``None`` when absent.
+
+    The column list is explicit so a stored row is validated against exactly
+    the ``CardRead`` fields. Both backends answer with a mapping that supports
+    ``dict(row)``, and the ``?`` placeholder is translated for PostgreSQL by
+    :func:`app.sql.execute`.
+    """
+
+    connection = database.get_connection()
+
+    try:
+        row = execute_sql(
+            connection,
+            """
+            SELECT id, title, description, status, assignee
+            FROM cards
+            WHERE id = ?
+            """,
+            (card_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return dict(row) if row is not None else None
+
+
 def create_comment(comment: dict):
     """Insert a new comment and return its atomically allocated ID.
 
