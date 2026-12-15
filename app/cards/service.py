@@ -8,8 +8,9 @@ independent workers even when this process cache is stale. An update validates
 and writes back through :func:`app.cards.repository.update_card`, an atomic
 UPDATE that never resurrects a deleted card; a delete reports success only from
 the real ``DELETE`` rowcount. The cache is still updated write-through after a
-successful write for the comment, PRD and assistant paths that read it until
-later batches retire it.
+successful write, but since Batch D5 it is not read for any decision: the
+comment, PRD and assistant paths build their state from the persisted rows.
+Retiring the mirror is an open cleanup (architecture.md §5).
 """
 
 from app import state

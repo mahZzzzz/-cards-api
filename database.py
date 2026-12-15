@@ -517,18 +517,26 @@ def _check_postgres_schema_state(missing, revisions) -> None:
     if missing:
         raise PostgresPreflightError(
             "PostgreSQL startup preflight failed: the configured database "
-            "is missing required tables: " + ", ".join(missing) + ". Create "
-            "or repair the schema with the Alembic baseline "
-            "(python -m alembic upgrade head) or point DATABASE_URL at the "
-            "Cards database. The URL is not echoed."
+            "is missing required tables: " + ", ".join(missing) + ". Online "
+            "PostgreSQL Alembic migrations are disabled in this build, so "
+            "create or repair the schema with the reviewed offline workflow: "
+            "generate the baseline DDL with 'alembic -x "
+            "db_url=postgresql+psycopg://user@host/database upgrade head "
+            "--sql', apply it to the configured database with psql, and see "
+            "docs/sqlite-to-postgres-data-migration.md; or point DATABASE_URL "
+            "at the Cards database. The URL is not echoed."
         )
 
     if not revisions:
         raise PostgresPreflightError(
             "PostgreSQL startup preflight failed: alembic_version is "
             "missing or empty, so the database was not prepared by Alembic. "
-            "Run python -m alembic upgrade head against the configured "
-            "database or point DATABASE_URL at the Cards database."
+            "Online PostgreSQL migrations are disabled in this build: "
+            "prepare the schema by generating the baseline with 'alembic -x "
+            "db_url=postgresql+psycopg://user@host/database upgrade head "
+            "--sql', reviewing it, applying it with psql (see "
+            "docs/sqlite-to-postgres-data-migration.md), or point DATABASE_URL "
+            "at the Cards database."
         )
 
     if revisions != (POSTGRES_BASELINE_REVISION,):
@@ -536,8 +544,10 @@ def _check_postgres_schema_state(missing, revisions) -> None:
         raise PostgresPreflightError(
             "PostgreSQL startup preflight failed: alembic_version contains "
             f"{found!r}; expected exactly {POSTGRES_BASELINE_REVISION!r}. "
-            "Apply the Alembic revision this application was built against "
-            "before starting it."
+            "Bring the database to this application's Alembic revision with "
+            "the reviewed offline SQL workflow (online PostgreSQL migrations "
+            "are disabled in this build; see "
+            "docs/sqlite-to-postgres-data-migration.md) before starting it."
         )
 
 

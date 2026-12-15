@@ -1,11 +1,14 @@
-"""Shared in-memory card and comment cache.
+"""Shared in-process card and comment cache.
 
-SQLite remains the source of truth; this cache is hydrated at startup and
-kept in sync by the routes. It assumes a single API process and is an
-interim step before the Cards/Repository refactor, so the semantics match
-the previous module-level state in ``app/main.py`` exactly.
-
-Counters live here so production code never reads a stale copy of them.
+The configured database — SQLite by default, PostgreSQL when ``DATABASE_URL``
+selects it — is the source of truth. Since Batch D1–D5 no production path
+reads this cache for a decision: card, comment and AI-context reads and
+writes all go through the repository, and the routes only keep this mirror
+write-through for the compatibility aliases in ``app/main.py``. The
+counters here are per-process mirrors; the authoritative counters live in
+the database ``counters`` table, which is why production code can never
+allocate a stale ID from them. Retiring this mirror is an open cleanup
+(architecture.md §5).
 
 Concurrency contract: database-backed routes run on the threadpool, so the
 event loop no longer serialises their cache mutations. Every compound

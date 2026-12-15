@@ -1,11 +1,49 @@
 # ADR 0001: Router / Service / Repository refactor
 
-- **Status:** Accepted, partially implemented
+- **Status:** Accepted, partially implemented (see the Update below; the
+  PostgreSQL/Alembic phase text is the original plan, kept as a historical
+  record)
 - **Date:** 2026-12-10
 - **Scope:** Cards API (FastAPI + SQLite)
 - **Implementation steps completed:** shared state extraction, Cards
   repository, Cards service, Cards router. PostgreSQL/Alembic work is
   planned only.
+
+## Update (2026-12-15, feature/postgresql-alembic)
+
+Parts of the text below describe the state at authoring time and have since
+been superseded. They are kept unchanged as the planning record; this Update
+states today's reality:
+
+- **Source-of-truth reversal (Batch D1–D5).** The sections below that say
+  reads are served from `app/state.py` and that the cache keeps the
+  single-worker constraint are historical. All card, comment, assistant and
+  PRD reads and writes now go through the database (`app/cards/service.py`,
+  `app/cards/repository.py`, `app/main.py`); `app/state.py` is a
+  write-through compatibility mirror that no production decision path reads.
+  Future-cleanup item 3 (the cache/read-path decision) is therefore decided
+  in favour of database-backed reads; only the physical removal of the
+  mirror and aliases remains open.
+- **PostgreSQL/Alembic Phases 1–3 below were implemented** on this branch:
+  validated `DATABASE_URL` with SQLite default and fail-fast, the dialect
+  seam (`app/sql.py`), the connection adapter (`app/postgres_adapter.py`),
+  the Alembic baseline `0001_initial`, the read-only startup preflight, and
+  the `python -m app.data_migration` command. `sqlalchemy`, `alembic` and
+  `psycopg[binary]` are now pinned in `requirements.txt`, so the line above
+  about nothing being installed is historical.
+- **Live verification:** the runtime path was verified against a disposable
+  `cards_api_test` rehearsal database by the opt-in
+  `tests/test_postgres_live*` suites (24 tests, skipped in ordinary runs and
+  CI). Rehearsal results are not production-cutover evidence.
+- **Phase 4 correction:** its instruction to “Run `alembic upgrade head`
+  before starting the API” is not executable as written: online PostgreSQL
+  Alembic migrations are intentionally disabled in `migrations/env.py`.
+  Today the schema is prepared by generating offline SQL
+  (`alembic -x db_url=postgresql+psycopg://user@host/database upgrade head
+  --sql`), reviewing it, and applying it with `psql` — see
+  `docs/sqlite-to-postgres-data-migration.md`.
+- **Phases 4–6 (cutover, rollback, CI PostgreSQL job) are not approved or
+  performed.** SQLite remains the default and production database.
 
 ## Context
 
@@ -207,7 +245,7 @@ without importing private names.
    mirrors.
 5. Only then start the PostgreSQL/Alembic migration below.
 
-## PostgreSQL and Alembic migration strategy (planned, not implemented)
+## PostgreSQL and Alembic migration strategy (planned at authoring time — see the Update above for what has since been implemented)
 
 No PostgreSQL server, SQLAlchemy, Alembic or new dependency is installed by
 this ADR. The strategy below is the agreed direction for a later change.

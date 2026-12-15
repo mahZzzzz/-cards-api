@@ -183,7 +183,8 @@ comment_store = comments
 comments_store = comments
 
 # Legacy read-only mirrors for callers that inspect these module attributes.
-# The authoritative counters live in app.state; these are refreshed by
+# The authoritative counters live in the database counters table; app.state
+# and these module attributes are per-process mirrors refreshed by
 # reload_storage_from_db() (and by the comment route still defined here).
 next_card_id = state.next_card_id
 next_comment_id = state.next_comment_id

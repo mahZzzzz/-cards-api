@@ -1,9 +1,16 @@
 # SQLite to PostgreSQL data migration
 
-- **Status:** Step 6.4 tool implemented and offline-tested.
-- **Runtime PostgreSQL:** still disabled in `database.get_connection()`.
-- **Production readiness:** not claimed. No live PostgreSQL server, driver
-  connection or online Alembic migration has been verified yet.
+- **Status:** Step 6.4 tool implemented; its automated coverage is offline
+  (fake target), and it was exercised against a live server once during the
+  manual rehearsal import of a verified SQLite backup into the disposable
+  `cards_api_test` rehearsal database.
+- **Runtime PostgreSQL:** selectable via `DATABASE_URL` in
+  `database.get_connection()` and verified live by the opt-in
+  `tests/test_postgres_live*` suites; **not** the default backend — SQLite
+  remains the runtime and production database.
+- **Production readiness:** not claimed. Online Alembic migrations remain
+  disabled, this command has no automated live-server test, and no
+  production cutover has been approved or performed.
 
 ## What this migration copies
 
@@ -196,16 +203,21 @@ allocated card/comment ID must not be lower than the highest existing ID.
   but online PostgreSQL downgrades are blocked in this step. Apply reviewed
   offline SQL instead.
 
-## Limitations and remaining blockers
+## Limitations and remaining cutover steps
 
-- **Not production-ready.** No live PostgreSQL server verification, online
-  Alembic migration, lock behaviour, or `setval` call has been completed. The
-  opt-in runtime connection path and the offline planning, validation,
-  transaction orchestration, adapter SQL shape and rollback logic are tested
-  with fakes only.
-- **psycopg is pinned but not exercised live.** `requirements.txt` lists
-  `psycopg[binary]==3.3.10`; this environment has no PostgreSQL server, so no
-  real driver connection has been verified.
+- **Rehearsal is not production readiness.** The engine's plan, validation,
+  transaction orchestration, adapter SQL shape and rollback logic are covered
+  offline against a fake target; the real psycopg adapter, `LOCK TABLE`,
+  `setval` and end-to-end import were exercised manually against the
+  disposable rehearsal database, and the runtime application path
+  (`database.get_connection`, preflight, repository/API behaviour,
+  cross-worker races) is verified by the opt-in `tests/test_postgres_live*`
+  suites against that same disposable database. None of this proves a
+  production cutover: there is no automated live-server test of this
+  command, no production-sized rehearsal, no pooling/timeout or
+  `max_connections` capacity decision, and no documented backup/restore or
+  post-activation rollback procedure. A production cutover additionally
+  requires the approvals listed in architecture.md §16.
 - **Online PostgreSQL Alembic migrations remain disabled.** The target schema
   must be created from reviewed offline SQL for now.
 - **Empty target only.** There is no merge, upsert, delta or partial import.
@@ -234,4 +246,7 @@ source immutability, the real-`cards.db` guard, schema and revision mismatches,
 non-empty targets, duplicate/insert/verification rollback, lock-time
 concurrency, orphan rows, inconsistent or missing counters, unexpected schema
 elements, invalid role/status/type values, CLI behaviour, fake-psycopg SQL
-shape, and Alembic-head parity. No test opens PostgreSQL or the real `cards.db`.
+shape, and Alembic-head parity. No run of `tests/test_data_migration.py`
+opens PostgreSQL or the real `cards.db`; live PostgreSQL coverage exists only
+in the separately gated `tests/test_postgres_live*` modules, and none of them
+targets the real `cards.db`.
