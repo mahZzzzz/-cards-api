@@ -1,0 +1,166 @@
+"""SQLite persistence for cards and comments.
+
+Connections and the database path stay owned by :mod:`database`: every
+operation calls ``database.get_connection()`` so the ``DB_PATH`` monkeypatch
+used by the test suite keeps working. Counters are shared with the rest of
+the application and live in the ``counters`` table.
+"""
+
+import database
+
+
+def create_card(card: dict):
+    """Insert a new card and advance the persistent card ID counter."""
+
+    connection = database.get_connection()
+
+    try:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO cards (
+                    id, title, description, status, assignee
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    card["id"],
+                    card["title"],
+                    card["description"],
+                    card["status"],
+                    card.get("assignee"),
+                ),
+            )
+            database.bump_counter(
+                connection,
+                database.CARD_COUNTER,
+                card["id"] + 1,
+            )
+    finally:
+        connection.close()
+
+
+def save_card(card: dict):
+    """Insert or update a card in SQLite."""
+
+    connection = database.get_connection()
+
+    try:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO cards (
+                    id, title, description, status, assignee
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    description = excluded.description,
+                    status = excluded.status,
+                    assignee = excluded.assignee
+                """,
+                (
+                    card["id"],
+                    card["title"],
+                    card["description"],
+                    card["status"],
+                    card.get("assignee"),
+                ),
+            )
+    finally:
+        connection.close()
+
+
+def load_cards():
+    """Load all saved cards from SQLite."""
+
+    connection = database.get_connection()
+
+    try:
+        rows = connection.execute(
+            "SELECT * FROM cards ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [dict(row) for row in rows]
+
+
+def create_comment(comment: dict):
+    """Insert a new comment and advance the persistent comment ID counter."""
+
+    connection = database.get_connection()
+
+    try:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO comments (
+                    id, card_id, author, text
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    comment["id"],
+                    comment["card_id"],
+                    comment["author"],
+                    comment["text"],
+                ),
+            )
+            database.bump_counter(
+                connection,
+                database.COMMENT_COUNTER,
+                comment["id"] + 1,
+            )
+    finally:
+        connection.close()
+
+
+def load_comments():
+    """Load all saved comments from SQLite."""
+
+    connection = database.get_connection()
+
+    try:
+        rows = connection.execute(
+            "SELECT * FROM comments ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [dict(row) for row in rows]
+
+
+def delete_card(card_id: int) -> bool:
+    """Delete a card together with its comments in one transaction."""
+
+    connection = database.get_connection()
+
+    try:
+        with connection:
+            connection.execute(
+                "DELETE FROM comments WHERE card_id = ?",
+                (card_id,),
+            )
+            cursor = connection.execute(
+                "DELETE FROM cards WHERE id = ?",
+                (card_id,),
+            )
+    finally:
+        connection.close()
+
+    return cursor.rowcount > 0
+
+
+def get_next_ids():
+    """Return the persisted next card and comment IDs."""
+
+    connection = database.get_connection()
+
+    try:
+        return (
+            database.get_counter(connection, database.CARD_COUNTER),
+            database.get_counter(connection, database.COMMENT_COUNTER),
+        )
+    finally:
+        connection.close()

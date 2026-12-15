@@ -26,6 +26,14 @@ A REST API for managing task cards, developed with FastAPI and Pydantic.
 - Pydantic v2
 - Uvicorn
 
+## Architecture
+
+Cards use a Router → Service → Repository layout with a temporary
+single-process in-memory cache. See
+[ADR 0001: Router/Service/Repository refactor](docs/adr/0001-router-service-repository.md)
+for layer responsibilities, limitations, and the planned PostgreSQL/Alembic
+migration.
+
 ## Installation
 
 Create a virtual environment:
