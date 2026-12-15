@@ -141,7 +141,12 @@ def _validated_update(row: dict, changes: dict) -> dict:
     return CardRead.model_validate(updated_data).model_dump(mode="json")
 
 
-def update_card(card_id: int, update: CardUpdate) -> CardRead:
+def update_card(
+    card_id: int,
+    update: CardUpdate,
+    *,
+    previous_values: dict | None = None,
+) -> CardRead:
     """Apply a partial update to the persisted card, not the process cache.
 
     The whole read → validate → update sequence runs inside
@@ -156,15 +161,24 @@ def update_card(card_id: int, update: CardUpdate) -> CardRead:
 
     A validation error propagates after the transaction has rolled back, so the
     persisted row and the cache are left untouched.
+
+    When the caller supplies ``previous_values``, it receives the persisted row
+    exactly as the write transaction found it, captured inside that same
+    locked transaction. This gives an audit caller the true committed pre-image
+    even when an independent connection commits a competing update before this
+    one (M-13 Build C follow-up); no separate pre-read can go stale.
     """
 
     changes = update.model_dump(exclude_unset=True)
 
+    def _capture_and_validate(row: dict) -> dict:
+        if previous_values is not None:
+            previous_values.update(row)
+
+        return _validated_update(row, changes)
+
     with state.lock:
-        persisted = repository.update_card(
-            card_id,
-            lambda row: _validated_update(row, changes),
-        )
+        persisted = repository.update_card(card_id, _capture_and_validate)
 
         if persisted is None:
             raise CardNotFound(card_id)

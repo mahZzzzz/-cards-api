@@ -228,8 +228,15 @@ def test_invalid_generated_drafts_return_422(monkeypatch):
 
     response = post_pdf()
 
+    # M-13 Build B: the 422 status is preserved, but the raw pydantic
+    # validation text (field paths like "cards.0", inputs and doc URLs)
+    # is replaced by the fixed user-safe detail.
     assert response.status_code == 422
-    assert "cards.0" in response.json()["detail"]
+    assert response.json() == {
+        "detail": main_module.PRD_PROCESSING_ERROR_DETAIL
+    }
+    assert "cards.0" not in response.text
+    assert "pydantic" not in response.text.lower()
     assert client.get("/cards").json() == []
 
 
