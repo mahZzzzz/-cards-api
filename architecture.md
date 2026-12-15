@@ -428,8 +428,21 @@ Events currently emitted: `auth.token.rejected` (reasons `missing_credentials`,
 `auth.login.rate_limited` (reasons `account_locked` and, since N-3,
 `ip_rate_limited`), `auth.login.succeeded`, `auth.logout`, `authz.denied`,
 `card.deleted`, `card.delete.not_found`, since N-2 the AI availability events
-`ai.prd.unavailable` and `ai.assistant.unavailable`, and since M-13 Build A the
-request-boundary event `request.unhandled_error`.
+`ai.prd.unavailable` and `ai.assistant.unavailable`, since M-13 Build A the
+request-boundary event `request.unhandled_error`, and since M-13 Build C the
+card mutation events: one `card.created` per successful `POST /cards`, one
+`card.updated` per successful `PATCH /cards/{card_id}` and one `comment.created`
+per successful `POST /cards/{card_id}/comments`. The update event carries
+`fields_changed` (field names only) and marks a real move with
+`status_changed: true` plus `from_status`/`to_status`, so a transition stays a
+single event instead of a duplicate update-plus-move record. Since the Build C
+follow-up the status pre-image is captured by the service inside the same
+locked transaction that writes the card, so `from_status`/`status_changed`
+describe the actually committed transition even when an independent connection
+commits a competing update. Mutation events
+are emitted only after the write commits, on success paths only, and record
+only the actor ID (never a username), IDs, status enum strings and field
+names; card content and comment text never enter an audit payload.
 
 **Error handling — Partial.** Codes are consistent: `401` with
 `WWW-Authenticate`, `403` for insufficient role, `409` for illegal transitions,
@@ -464,8 +477,10 @@ bare Starlette response. `reload_storage_from_db` has no guard against an
 unparseable stored row, so a corrupt row still fails startup outside the
 request boundary. No exception outside that handler is logged with a traceback
 (`logger.exception` appears only there), and `app/auth.py:login` swallows
-rehash failures with a bare `except Exception`. Card create/update, comment
-creation and AI quota `429`s are not audited. Logging is not monitoring:
+rehash failures with a bare `except Exception`. AI quota `429` rejections and
+the failed card-update/comment paths (`404`, `409`, `422`) are not audited
+(the success events `card.created`, `card.updated` — status transitions
+included — and `comment.created` are, since M-13 Build C). Logging is not monitoring:
 events go only to the process log, with no shipping, retention policy, alert
 rule or correlation ID.
 
@@ -550,7 +565,7 @@ because the suite is green.
 | **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; N-3 removes free username spraying; N-4 quarantines operator scripts | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
 | **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the `0001_initial` revision, but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
-| **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both AI `503` paths and, since M-13 Build A, every unhandled request failure via `request.unhandled_error` | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; card create/update, comment creation and AI `429` quota rejections are unaudited; outside the M-13 Build A catch-all no traceback is recorded (`logger.exception` appears only in that handler); `login` swallows rehash failures silently |
+| **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both AI `503` paths, every unhandled request failure via `request.unhandled_error` since M-13 Build A, and every successful card creation, update (with `status_changed`/`from_status`/`to_status` marking real moves) and comment creation via `card.created`, `card.updated` and `comment.created` since M-13 Build C | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`, `app/cards/router.py:create_card`, `update_card`, `app/main.py:create_comment`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `::test_card_creation_is_audited_once`, `::test_card_status_transition_is_audited_within_one_event`, `::test_comment_creation_is_audited_once_without_text`, `::test_card_mutations_are_audited_once_as_deployed`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; AI `429` quota rejections and the failed card-update/comment paths (`404`/`409`/`422`) are unaudited; outside the M-13 Build A catch-all no traceback is recorded (`logger.exception` appears only in that handler); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event; since M-13 Build B the three `preview_prd` `detail=str(error)` handlers return only an allow-listed explicitly specified message (`PRD_VALIDATION_DETAILS`), a limit message rebuilt from the two fixed templates, or a safe fallback (`PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL`, `PRD_PROCESSING_ERROR_DETAIL`), an unexpected fall-back logging one traceback and exactly one type-name-only `ai.prd.unexpected_failure` event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py`, `tests/test_prd_preview_error_sanitization.py` | Still open: `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
 **Mapping changes from the previous revision.** The old table used 2021-era
@@ -683,7 +698,7 @@ not proposals, and each matches the running code cited.
 | ADR-P2 | Add card ownership or workspace scoping | **Declined by N-7 decision 1**; revisit only with instructor approval |
 | ADR-P3 | Add TLS termination plus a documented trusted-proxy contract if the API leaves localhost | Protects tokens in transit; enables log/spoofing correctness |
 | ADR-P4 | Add token rotation or a shorter TTL with refresh | Limits leaked-token lifetime |
-| ADR-P5 | Log assistant exceptions with `logger.exception` and audit card/comment mutations | Closes the A09 and A10 gaps in §12 |
+| ADR-P5 | Log assistant exceptions with `logger.exception` and audit card/comment mutations | Mutation audit closed by M-13 Build C (`card.created`, `card.updated`, `comment.created`); assistant tracebacks and the AI `429` audit remain open parts of the A09/A10 gaps in §12 |
 | ADR-P6 | Introduce hash-pinned lock file and SBOM beside `pip-audit` | Reproducible, verifiable builds |
 | ADR-P7 | Extend `docs/adr/` beyond ADR 0001 to the remaining feature slices and the PostgreSQL cutover | ADR 0001 now exists; the other slices and the cutover still have no record |
 
@@ -844,8 +859,9 @@ sanitized 500.
   default suite: 827 passed, 24 skipped (the opt-in live PostgreSQL modules),
   0 failed. Of the follow-ups, the three `preview_prd` `detail=str(error)`
   leaks are closed by M-13 Build B below; the `reload_storage_from_db` guard
-  and the mutation/quota audit additions remain open for Build C.
-- M-13 Build B (this revision) sanitized the three `detail=str(error)`
+  and the AI quota `429` audit remain open, while Build C has since closed the
+  mutation-audit part of that follow-up (see the M-13 Build C bullet below).
+- M-13 Build B sanitized the three `detail=str(error)`
   handlers in `app/main.py:preview_prd`: the `pdf_page_count` `ValueError`
   (400) and breakdown `ValueError` (422) paths only echo a message when it is
   an explicitly specified string from the new `PRD_VALIDATION_DETAILS`
@@ -872,3 +888,59 @@ sanitized 500.
   DB-backed AI context, auth and assistant 142 passed; 0 failed in both.
   Full default suite: 844 passed, 24 skipped (the opt-in live PostgreSQL
   modules), 0 failed.
+- M-13 Build C completed the card mutation audit logging.
+  `app/cards/router.py:create_card` now emits exactly one `card.created` event
+  per successful `POST /cards`, `app/cards/router.py:update_card` one
+  `card.updated` event per successful `PATCH /cards/{card_id}` — with
+  `fields_changed` (names only) and, on a real transition, `status_changed:
+  true` plus `from_status`/`to_status`, so a move is recorded once and never
+  duplicated as an update plus a separate move event — and
+  `app/main.py:create_comment` one `comment.created` event per successfully
+  persisted comment. Each event carries the authenticated actor ID (usernames
+  stay out), the action, the matched route template, the status and the
+  relevant card ID (plus the comment ID), and is emitted only after the write
+  committed, so failures keep being audited solely by their existing paths and
+  nothing is double-audited. Titles, descriptions, assignees, comment text,
+  tokens and passwords never enter an audit payload. The locked transaction in
+  the service/repository is the sole authority on both the write and the
+  audited status pre-image (see the follow-up bullet below), and an absent
+  card still answers the
+  existing 404 through the unchanged path. No endpoint, status code, response
+  body, validation rule, authorization dependency, SQL statement, transaction
+  boundary, schema, migration, dependency or configuration changed. The seven
+  new tests in `tests/test_security_audit_log.py` proved the gap red against
+  the committed tree (six failed with zero mutation events; the negative
+  404-comment guard passed) and are green after the fix. Focused runs: the
+  security audit log suite 21 passed; cards API/router/service,
+  comments/assignment, DB-backed comments/card writes, state extraction,
+  unhandled exceptions, auth, security headers 199 passed; AI limits, PRD
+  preview, PRD sanitization, assistant, blank text, event loop, cross-worker,
+  concurrency, persistence, repo hygiene 242 passed; 0 failed in all three.
+  Full default suite: 851 passed, 24 skipped (the opt-in live PostgreSQL
+  modules), 0 failed. Still open from the original Build C follow-up: the AI
+  quota `429` audit, failed-mutation audit events, and the
+  `reload_storage_from_db` guard.
+- M-13 Build C follow-up (this revision) closed a stale-read risk in the
+  Build C audit metadata. The update handler had pre-read the persisted status
+  through a separate `SELECT` outside the `BEGIN IMMEDIATE` write transaction,
+  so an independent connection committing `spec -> ready` between that read
+  and the update could leave the response and the database correct while the
+  `card.updated` event (a) attributed the other worker's transition to this
+  actor, recording `status_changed: true` for a request whose own write was a
+  committed no-op, or (b) named a stale `from_status` for the transition it
+  actually committed. `app/cards/service.py:update_card` now takes an optional
+  keyword-only `previous_values` mapping filled by the existing transform
+  inside the same locked transaction, and
+  `app/cards/router.py:update_card` no longer pre-reads the card at all,
+  deriving `status_changed`/`from_status` from that in-transaction pre-image:
+  one fewer `SELECT` per audited PATCH, with API behavior, status codes, error
+  paths, event shape, transaction semantics and authorization dependencies
+  unchanged. The two new regression tests in
+  `tests/test_security_audit_log.py` drive a repository-level competing commit
+  between the request's read point and its update transaction and proved both
+  mislabels red against the pre-fix tree (a fabricated `spec -> ready` event
+  for a no-op write, and a stale `spec` source for a committed `ready ->
+  in_progress` move), then went green. Focused runs: security audit log, cards
+  service/router/API and DB-backed card writes 97 passed; cross-worker,
+  concurrency, comments/assignment, state extraction, unhandled exceptions and
+  auth 114 passed; 0 failed in both.

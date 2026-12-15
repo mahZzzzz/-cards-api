@@ -377,7 +377,8 @@ app.include_router(cards_router)
 def create_comment(
     card_id: int,
     comment: CommentCreate,
-    _user: dict = Depends(get_current_user),
+    request: Request,
+    user: dict = Depends(get_current_user),
 ):
     global next_comment_id
 
@@ -396,7 +397,7 @@ def create_comment(
             {
                 "id": state.next_comment_id,
                 "card_id": card_id,
-                "author": _user["username"],
+                "author": user["username"],
                 "text": comment.text,
             }
         )
@@ -410,13 +411,27 @@ def create_comment(
         new_comment = CommentRead(
             id=comment_id,
             card_id=card_id,
-            author=_user["username"],
+            author=user["username"],
             text=comment.text,
         )
 
         comments[new_comment.id] = new_comment
         state.next_comment_id = max(state.next_comment_id, new_comment.id) + 1
         next_comment_id = state.next_comment_id
+
+    # M-13 Build C: exactly one success event per committed comment, emitted
+    # after the write-through publish. The audit records the actor by ID, the
+    # card ID and the comment ID; the comment text and the author username
+    # never enter the log, and the 404 path above raises before this point.
+    log_security_event(
+        "comment.created",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=201,
+        card_id=card_id,
+        comment_id=new_comment.id,
+    )
 
     return new_comment
 

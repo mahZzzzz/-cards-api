@@ -30,9 +30,26 @@ router = APIRouter()
 )
 def create_card(
     card: CardCreate,
-    _user: dict = Depends(get_current_user),
+    request: Request,
+    user: dict = Depends(get_current_user),
 ):
-    return card_service.create_card(card)
+    new_card = card_service.create_card(card)
+
+    # M-13 Build C: one success event per committed creation. The audit
+    # names the actor by ID, the action and the new card ID, and never the
+    # title, description or assignee. A failed create raises before this
+    # point, so it is covered by the request-boundary handler alone and no
+    # request is double-audited.
+    log_security_event(
+        "card.created",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=201,
+        card_id=new_card.id,
+    )
+
+    return new_card
 
 
 @router.get("/cards", response_model=list[CardRead])
@@ -115,10 +132,25 @@ def delete_card(
 def update_card(
     card_id: int,
     update: CardUpdate,
-    _user: dict = Depends(get_current_user),
+    request: Request,
+    user: dict = Depends(get_current_user),
 ):
+    changes = update.model_dump(exclude_unset=True)
+
+    # M-13 Build C follow-up: no separate pre-update read. The service
+    # captures the persisted row inside the same locked transaction that
+    # writes the card, so an independent connection's commit can never make
+    # the audited ``from_status``/``status_changed`` describe a transition
+    # that did not happen here. The transaction stays the sole authority on
+    # the write; error paths (404/409/422) raise before any event.
+    previous_values: dict = {}
+
     try:
-        return card_service.update_card(card_id, update)
+        updated_card = card_service.update_card(
+            card_id,
+            update,
+            previous_values=previous_values,
+        )
     except card_service.CardNotFound:
         raise HTTPException(
             status_code=404,
@@ -139,3 +171,30 @@ def update_card(
             status_code=409,
             detail="Illegal card status transition"
         ) from None
+
+    # One ``card.updated`` event covers an edit and a move alike, so a
+    # transition is never double-audited as an update plus a separate move.
+    # Only field names (never values) and the status enum strings are safe
+    # to record; ``fields_changed`` can carry just the four schema keys.
+    # The pre-image's status is the committed string the transaction read,
+    # compared here against the committed result.
+    previous_status = previous_values.get("status")
+    moved = (
+        previous_status is not None
+        and previous_status != updated_card.status
+    )
+
+    log_security_event(
+        "card.updated",
+        outcome="success",
+        request=request,
+        actor=user,
+        status=200,
+        card_id=card_id,
+        status_changed=moved,
+        from_status=previous_status if moved else None,
+        to_status=updated_card.status.value if moved else None,
+        fields_changed=",".join(sorted(changes)) or None,
+    )
+
+    return updated_card
