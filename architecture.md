@@ -193,9 +193,14 @@ backend exercised by the automated suite.
 
 ## 5. Cache / write-through behaviour and the single-worker limitation
 
-- Reads are served from module-level dictionaries `cards` and `comments` in
-  `app/state.py`, not from SQLite. `app/main.py` re-exports the same objects as
-  compatibility aliases.
+- Reads are database-backed: the Cards service reads persisted rows
+  (`app/cards/service.py`), the comment routes read through
+  `database.get_card`/`database.list_comments`, and the AI Assistant and PRD
+  Preview routes build their board context with
+  `app/cards/repository.list_cards()` on the threadpool (Batch D5), so every
+  worker answers from committed state. The module-level dictionaries `cards`
+  and `comments` in `app/state.py`, re-exported by `app/main.py` as
+  compatibility aliases, are no longer read for any decision.
 - Writes go to SQLite first and then to the cache; the Cards service owns its
   mutations (`app/cards/service.py`), while the comment routes in
   `app/main.py` still update `app/state.py` directly. Startup calls
@@ -206,10 +211,12 @@ backend exercised by the automated suite.
   (`database.allocate_counter`); the service and the comment route advance the
   mirrors only after the write succeeds.
 
-**Limitation.** Cache correctness still depends on one API process. Two workers
-would each hold their own cache, and a mutation made in one worker would be
-invisible to the other until restart. There is no cache invalidation and no
-cross-process cache lock. The counter collision risk is addressed: allocation
+**Limitation.** The cache is still a per-process mirror: two workers diverge,
+and there is no cache invalidation or cross-process cache lock. Since Batch D5
+no production path reads it for a decision — all reads, validations and writes
+go through SQLite — so a mutation made in one worker being invisible to the
+other affects only mirror freshness for the compatibility aliases, not API
+behaviour. The counter collision risk is addressed: allocation
 is atomic in SQLite (`RETURNING`, or increment-and-read under `BEGIN IMMEDIATE`
 on older SQLite), but a multi-worker deployment would still serve stale reads
 and stale counter mirrors. AI-quota accounting is separately serialized in one
@@ -226,9 +233,10 @@ and `comments` bound to the same objects as `app/state.py`, the
 `next_card_id`/`next_comment_id` mirrors. These are compatibility surfaces, not
 a second source of truth; `app/state.py` owns the cache and mirrors.
 
-*Proposed (not implemented):* either document the single-worker constraint
-explicitly, or make reads DB-backed. ADR 0001 keeps the cache as an explicitly
-temporary step and defers its removal; that cleanup remains open.
+*Proposed (not implemented):* retire the write-through mirror and the
+compatibility aliases now that every read path is database-backed. ADR 0001
+keeps the cache as an explicitly temporary step and defers its removal; that
+cleanup remains open.
 
 ---
 

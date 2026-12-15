@@ -9,6 +9,7 @@ from app.auth import (
     router as auth_router,
 )
 from app.models import CommentCreate, CommentRead
+from app.cards import repository as card_repository
 from app.cards.router import router as cards_router
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -386,12 +387,16 @@ async def preview_prd(
         await run_in_threadpool(_enforce_ai_quota, _user, quotas)
 
         try:
-            # The cache snapshot also moves off the loop: card writes run on
-            # the threadpool now and iterate the same store under the lock.
-            existing_cards = [
-                card.model_dump()
-                for card in await run_in_threadpool(state.snapshot_cards)
-            ]
+            # Duplicate detection compares the drafts against the committed
+            # board, not this worker's cache: cards another connection created
+            # or deleted are reflected in ``possible_duplicate`` even when the
+            # local mirror is stale. The read opens a database connection, so
+            # it runs on the threadpool like every other blocking section.
+            # Rows carry the same keys as the previously dumped ``CardRead``
+            # models (id, title, description, status, assignee).
+            existing_cards = await run_in_threadpool(
+                card_repository.list_cards
+            )
 
             breakdown = await run_in_threadpool(
                 generate_prd_breakdown,
@@ -477,10 +482,12 @@ async def assistant_chat(
         ],
     )
 
-    current_cards = [
-        card.model_dump(mode="json")
-        for card in await run_in_threadpool(state.snapshot_cards)
-    ]
+    # The board context comes from the database, not this process's cache, so
+    # what the assistant answers from and validates proposals against is the
+    # committed state, including writes made by other workers. The read opens
+    # a database connection, so it runs on the threadpool; the rows carry the
+    # same keys the previously dumped ``CardRead`` models produced.
+    current_cards = await run_in_threadpool(card_repository.list_cards)
 
     try:
         reply, proposal = await run_in_threadpool(
