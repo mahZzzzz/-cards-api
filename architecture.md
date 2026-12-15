@@ -447,10 +447,14 @@ one fixed generic JSON 500 (`INTERNAL_ERROR_DETAIL`), the full traceback goes
 to the internal `app.main` logger, and exactly one sanitized
 `request.unhandled_error` audit event records the exception's type name.
 
-**Gaps.** Three `/prd/preview` handlers in `app/main.py` still return
-`detail=str(error)` — the `pdf_page_count` `ValueError`, `PdfLimitError` and the
-breakdown `ValueError` path — so parser wording can reach the client. The
-former catch-all gap is closed by M-13 Build A: a `KeyError` for a missing
+**Gaps.** The three `/prd/preview` handlers that returned `detail=str(error)`
+— the `pdf_page_count` `ValueError`, `PdfLimitError` and the breakdown
+`ValueError` path — are closed since M-13 Build B: each returns only an
+allow-listed explicitly specified validation message, a limit message rebuilt
+from the two established templates, or a fixed safe fallback; an unexpected
+fall-back logs its traceback internally and emits exactly one
+`ai.prd.unexpected_failure` audit event carrying only the exception type name.
+The former catch-all gap is closed by M-13 Build A: a `KeyError` for a missing
 `GROQ_API_KEY` on `/prd/preview` (which catches only `PdfLimitError`,
 `OcrUnavailableError`, `ValueError` and `RuntimeError`) or a SQLite
 `OperationalError` now answers through the `Exception` handler in
@@ -547,7 +551,7 @@ because the suite is green.
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
 | **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the `0001_initial` revision, but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
 | **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both AI `503` paths and, since M-13 Build A, every unhandled request failure via `request.unhandled_error` | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; card create/update, comment creation and AI `429` quota rejections are unaudited; outside the M-13 Build A catch-all no traceback is recorded (`logger.exception` appears only in that handler); `login` swallows rehash failures silently |
-| **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py` | Still open: three `detail=str(error)` responses in `preview_prd` can leak parser wording; `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
+| **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event; since M-13 Build B the three `preview_prd` `detail=str(error)` handlers return only an allow-listed explicitly specified message (`PRD_VALIDATION_DETAILS`), a limit message rebuilt from the two fixed templates, or a safe fallback (`PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL`, `PRD_PROCESSING_ERROR_DETAIL`), an unexpected fall-back logging one traceback and exactly one type-name-only `ai.prd.unexpected_failure` event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py`, `tests/test_prd_preview_error_sanitization.py` | Still open: `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
 **Mapping changes from the previous revision.** The old table used 2021-era
 themes and wrong identifiers: "Cryptographic failures" was listed as A02 (now
@@ -610,11 +614,15 @@ budget exhaustion no proposal is returned.
    results are not gated to block merges explicitly; the Actions are referenced
    by mutable major tags; model weights and the Tesseract binary are neither
    pinned nor verified.
-10. **Exception handling.** Three `/prd/preview` responses still echo
-    `str(error)`. The former bare-`500` path is closed: since M-13 Build A the
-    catch-all handler in `app/main.py:create_app` sanitizes the body, attaches
-    the security headers, logs the traceback internally and emits one
-    `request.unhandled_error` audit event.
+10. **Exception handling.** Closed by M-13 Build A and B. The catch-all
+    handler in `app/main.py:create_app` sanitizes every unhandled failure:
+    fixed generic JSON 500 with the security headers, an internal traceback
+    and one `request.unhandled_error` audit event. Since M-13 Build B the
+    three `/prd/preview` handlers no longer echo `str(error)`: they return an
+    allow-listed explicitly specified validation message, a limit message
+    rebuilt from the two fixed templates, or a safe fixed fallback, and an
+    unexpected fall-back logs its traceback internally and emits exactly one
+    type-name-only `ai.prd.unexpected_failure` event.
 11. **PostgreSQL cutover not performed.** Configuration, the opt-in psycopg
     connection path, dialect-compatible SQL, the Alembic baseline, concurrency
     SQL branches, the read-only startup preflight (`preflight_postgres`), the
@@ -818,7 +826,7 @@ sanitized 500.
   (the 24 are the opt-in live PostgreSQL modules, skipped without a
   `cards_api_test` server), 0 failed. Rehearsal and local results are not
   treated as production-cutover evidence.
-- M-13 Build A (this revision) added the catch-all `Exception` handler in
+- M-13 Build A added the catch-all `Exception` handler in
   `app/main.py:create_app`, registered on every `create_app` build: a fixed
   generic JSON 500 (`INTERNAL_ERROR_DETAIL`), the security headers attached in
   the handler (`app/main.py:_unhandled_error_headers`) because Starlette renders
@@ -834,6 +842,33 @@ sanitized 500.
   audit log, PRD preview, assistant, AI limits, auth, cards API/router/service,
   comments/assignment, event loop, repo hygiene): 253 passed, 0 failed. Full
   default suite: 827 passed, 24 skipped (the opt-in live PostgreSQL modules),
-  0 failed. The three `preview_prd` `detail=str(error)` leaks, the
-  `reload_storage_from_db` guard and the mutation/quota audit additions remain
-  open for Builds B–C.
+  0 failed. Of the follow-ups, the three `preview_prd` `detail=str(error)`
+  leaks are closed by M-13 Build B below; the `reload_storage_from_db` guard
+  and the mutation/quota audit additions remain open for Build C.
+- M-13 Build B (this revision) sanitized the three `detail=str(error)`
+  handlers in `app/main.py:preview_prd`: the `pdf_page_count` `ValueError`
+  (400) and breakdown `ValueError` (422) paths only echo a message when it is
+  an explicitly specified string from the new `PRD_VALIDATION_DETAILS`
+  allow-list, the `PdfLimitError` (413) path only rebuilds its message from
+  the two fixed page/text-limit templates, and any other exception text —
+  including `pydantic.ValidationError` field paths — is replaced by
+  `PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL` or
+  `PRD_PROCESSING_ERROR_DETAIL`. Each such unexpected fall-back reuses the
+  Build A conventions: an internal `logger.exception` traceback on
+  `app.main` and exactly one `ai.prd.unexpected_failure` audit event carrying
+  only `type(error).__name__`; because the handler raises an
+  `HTTPException`, the catch-all stays silent and nothing is double-audited.
+  No status code, no established error string, no quota accounting, no
+  duplicate detection and no success-path behavior changed. The only contract
+  change is that invalid generated drafts (422) no longer disclose raw
+  pydantic validation text, so the `cards.0` assertion in
+  `tests/test_prd_preview.py::test_invalid_generated_drafts_return_422`
+  became a sanitized-detail assertion. The new
+  `tests/test_prd_preview_error_sanitization.py` (17 tests) proved the leaks
+  red against the committed tree (the same DB path, SQL statement and key
+  fragment appeared in the 400, 413 and 422 bodies) and is green after the
+  fix. Focused runs: sanitization + PRD preview + unhandled exceptions 40
+  passed; AI limits, security headers, security audit log, event loop,
+  DB-backed AI context, auth and assistant 142 passed; 0 failed in both.
+  Full default suite: 844 passed, 24 skipped (the opt-in live PostgreSQL
+  modules), 0 failed.

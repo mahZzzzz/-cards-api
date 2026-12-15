@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -99,6 +100,96 @@ PRODUCTION_CONTENT_SECURITY_POLICY = (
 # The only client-visible text for an unhandled exception. Exception
 # messages, SQL, paths and tracebacks must never appear in this body.
 INTERNAL_ERROR_DETAIL = "Internal server error."
+
+# M-13 Build B: /prd/preview answers exception paths only with fixed,
+# explicitly specified text. The set below is the complete allow-list of
+# user-safe validation messages that importer.py and prd_service.py
+# explicitly raise; any other exception text is replaced by one of the
+# generic fallbacks so parser wording, SQL, file paths or credentials can
+# never be echoed, while expected PDF validation errors stay distinct from
+# unexpected processing failures.
+PRD_INVALID_PDF_DETAIL = "Invalid PDF file."
+PRD_PROCESSING_ERROR_DETAIL = (
+    "The PRD could not be processed. Please try again."
+)
+PRD_LIMIT_ERROR_DETAIL = "PDF exceeds the allowed processing limits."
+
+PRD_VALIDATION_DETAILS = frozenset({
+    "Only PDF files are supported",
+    PRD_INVALID_PDF_DETAIL,
+    "Password-protected PDF is not supported",
+    "No extractable text found. This PDF may require OCR.",
+    "OCR could not extract text from PDF",
+    "No readable sections found in PDF",
+    "No draft cards were generated from the PRD",
+})
+
+# The two PdfLimitError templates are the only limit wording in the code
+# base; their dynamic parts are plain integers. Rebuilding the message from
+# regex-matched digits keeps the established detail byte-identical without
+# ever echoing the exception string itself.
+_PDF_PAGE_LIMIT_DETAIL = re.compile(
+    r"^PDF has (\d+) pages\. Maximum is (\d+)\.$"
+)
+_PDF_TEXT_LIMIT_DETAIL = re.compile(
+    r"^PDF text exceeds the (\d[\d,]*)-character limit\.$"
+)
+
+
+def _prd_validation_detail(message: str) -> str | None:
+    """Return the message only if it is an explicitly specified one."""
+
+    return message if message in PRD_VALIDATION_DETAILS else None
+
+
+def _prd_limit_detail(message: str) -> str | None:
+    """Rebuild a fixed limit detail, or ``None`` when the message is foreign."""
+
+    match = _PDF_PAGE_LIMIT_DETAIL.fullmatch(message)
+
+    if match:
+        return (
+            f"PDF has {int(match.group(1))} pages. "
+            f"Maximum is {int(match.group(2))}."
+        )
+
+    match = _PDF_TEXT_LIMIT_DETAIL.fullmatch(message)
+
+    if match:
+        limit = int(match.group(1).replace(",", ""))
+        return f"PDF text exceeds the {limit:,}-character limit."
+
+    return None
+
+
+def _record_unexpected_prd_failure(
+    request: Request,
+    actor: dict,
+    error: Exception,
+    status_code: int,
+):
+    """Log a sanitized PRD failure with the M-13 Build A conventions.
+
+    The full traceback stays in the internal ``app.main`` log; the one audit
+    event carries only the exception type name — never its message. The
+    caller converts the failure into an HTTPException, so the catch-all
+    handler stays silent and the request is never double-audited.
+    """
+
+    logger.exception(
+        "Unexpected PRD preview failure during %s request",
+        request.method,
+    )
+
+    log_security_event(
+        "ai.prd.unexpected_failure",
+        outcome="failure",
+        request=request,
+        actor=actor,
+        status=status_code,
+        level=logging.ERROR,
+        error_type=type(error).__name__,
+    )
 
 
 def get_environment(value: str | None = None) -> str:
@@ -392,7 +483,7 @@ async def preview_prd(
     if not content.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
-            detail="Invalid PDF file."
+            detail=PRD_INVALID_PDF_DETAIL
         )
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -409,9 +500,23 @@ async def preview_prd(
                 str(pdf_path),
             )
         except ValueError as error:
+            # M-13 Build B: only the explicitly specified validation
+            # wording is user-safe; anything else from the parser is a
+            # server-side surprise and must not reach the client.
+            detail = _prd_validation_detail(str(error))
+
+            if detail is None:
+                _record_unexpected_prd_failure(
+                    http_request,
+                    _user,
+                    error,
+                    400,
+                )
+                detail = PRD_INVALID_PDF_DETAIL
+
             raise HTTPException(
                 status_code=400,
-                detail=str(error),
+                detail=detail,
             ) from error
 
         if page_count > page_limit:
@@ -461,9 +566,23 @@ async def preview_prd(
             )
 
         except PdfLimitError as error:
+            # M-13 Build B: rebuild the established limit message from
+            # the fixed templates; foreign wording falls back to a safe
+            # constant and is audited as unexpected.
+            detail = _prd_limit_detail(str(error))
+
+            if detail is None:
+                _record_unexpected_prd_failure(
+                    http_request,
+                    _user,
+                    error,
+                    413,
+                )
+                detail = PRD_LIMIT_ERROR_DETAIL
+
             raise HTTPException(
                 status_code=413,
-                detail=str(error),
+                detail=detail,
             ) from error
 
         except OcrUnavailableError as error:
@@ -473,9 +592,24 @@ async def preview_prd(
             ) from error
 
         except ValueError as error:
+            # M-13 Build B: expected validation wording is allow-listed
+            # verbatim; anything else (including pydantic
+            # ValidationError text, which carries field paths, inputs and
+            # doc URLs) is replaced by the generic safe detail and audited.
+            detail = _prd_validation_detail(str(error))
+
+            if detail is None:
+                _record_unexpected_prd_failure(
+                    http_request,
+                    _user,
+                    error,
+                    422,
+                )
+                detail = PRD_PROCESSING_ERROR_DETAIL
+
             raise HTTPException(
                 status_code=422,
-                detail=str(error)
+                detail=detail
             ) from error
 
         except RuntimeError as error:
