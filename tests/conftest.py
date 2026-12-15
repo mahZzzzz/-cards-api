@@ -18,6 +18,10 @@ def isolated_database(tmp_path, monkeypatch):
     db_path = tmp_path / "test_cards.db"
     monkeypatch.setattr(database, "DB_PATH", db_path)
 
+    # A developer environment or .env must not redirect the suite: ordinary
+    # tests always use the isolated SQLite path below.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
     database.initialize_database()
 
     connection = database.get_connection()

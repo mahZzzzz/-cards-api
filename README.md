@@ -28,11 +28,27 @@ A REST API for managing task cards, developed with FastAPI and Pydantic.
 
 ## Architecture
 
-Cards use a Router → Service → Repository layout with a temporary
-single-process in-memory cache. See
+Cards use a Router → Service → Repository layout. The configured database
+is the source of truth for every card, comment, assistant and PRD read and
+write; the in-memory cache in `app/state.py` is a write-through
+compatibility mirror that no production path reads for a decision (Batch
+D1–D5). See
 [ADR 0001: Router/Service/Repository refactor](docs/adr/0001-router-service-repository.md)
-for layer responsibilities, limitations, and the planned PostgreSQL/Alembic
-migration.
+for layer responsibilities and limitations; parts of it predate the
+database-authoritative read change and are marked historical there.
+
+PostgreSQL support is implemented and was verified live by the opt-in
+test suites against a disposable rehearsal database, while SQLite remains
+the default backend and no production cutover has been performed or
+approved. When `DATABASE_URL` selects PostgreSQL, startup first runs a
+read-only preflight that verifies connectivity, the baseline tables and
+the `0001_initial` Alembic revision, and refuses to boot otherwise.
+Online PostgreSQL Alembic migrations remain disabled, so the baseline
+schema is prepared from reviewed offline SQL applied manually. An
+explicitly invoked SQLite → PostgreSQL data migration command
+(`python -m app.data_migration`) is available for operators. See
+[SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+for prerequisites, commands, verification and the remaining cutover steps.
 
 ## Installation
 
@@ -124,9 +140,10 @@ curl -X POST http://127.0.0.1:8000/auth/login \
 
 Only a hash of the token is stored server-side. Tokens expire after 8 hours.
 `POST /auth/logout` revokes the token used for the request and returns `204`.
-All endpoints except `GET /`, `GET /health`, `POST /auth/login`, and
-`POST /auth/logout` require a bearer token; a missing, invalid, or expired
-token returns `401`.
+All endpoints except `GET /`, `GET /health`, and `POST /auth/login` require
+a bearer token — including `POST /auth/logout`, which needs a valid token
+and revokes the one presented; a missing, invalid, or expired token returns
+`401`.
 
 ### Creating members (operator only)
 
@@ -163,8 +180,9 @@ admins may delete a card; a member's delete attempt returns `403`.
 
 ## Endpoints
 
-All endpoints except `GET /`, `GET /health`, `POST /auth/login`, and
-`POST /auth/logout` require `Authorization: Bearer <token>`.
+All endpoints except `GET /`, `GET /health`, and `POST /auth/login` require
+`Authorization: Bearer <token>`; `POST /auth/logout` also requires a valid
+bearer token.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -199,9 +217,29 @@ All endpoints except `GET /`, `GET /health`, `POST /auth/login`, and
 
 ## Storage
 
-Cards and comments are stored in SQLite in `cards.db`. Writes are persisted
-immediately, so data survives backend restarts. Card and comment IDs are
-tracked in the `counters` table and are never reused after deletion or restart.
+Cards and comments are stored in the configured database: SQLite in
+`cards.db` by default, or PostgreSQL when `DATABASE_URL` explicitly selects
+it. Writes are persisted immediately, so data survives backend restarts.
+Card and comment IDs are tracked in the `counters` table and are never
+reused after deletion or restart.
+
+### Database backend selection
+
+`DATABASE_URL` selects the backend and is read from the environment (an
+`.env` file is loaded when present; real environment variables win):
+
+- unset or blank: SQLite at `cards.db` next to the application;
+- `sqlite:///relative/path.db` or `sqlite:////absolute/path.db`: SQLite at
+  another file (in-memory SQLite is refused);
+- `postgres://`, `postgresql://` or `postgresql+psycopg://…`: PostgreSQL via
+  the pinned `psycopg` driver (connection attempts are bounded to 10 s).
+
+Invalid or unsupported URLs fail at startup instead of silently falling
+back to SQLite, and the URL is never echoed in error messages. PostgreSQL
+schema creation is never automatic: it stays an explicit Alembic operation
+(offline SQL in this build), and a non-baseline database fails the startup
+preflight. Under `pytest`, PostgreSQL is refused unless
+`DATABASE_ALLOW_POSTGRES_IN_TESTS=1` is set explicitly.
 
 Authentication and quota state use separate tables in the same database
 (`users`, `sessions`, `login_attempts`, `ai_usage`). There is no user-facing
@@ -215,7 +253,12 @@ real `cards.db`.
 The API includes persistence, bearer-token authentication with `admin` and
 `member` roles, status workflow enforcement, comments and assignment, an
 automated pytest suite, a read-only board assistant with confirmable proposals,
-and PRD preview with selected-draft creation.
+PRD preview with selected-draft creation, and database-authoritative card,
+comment, assistant and PRD reads and writes (Batch D1–D5, verified across
+independent connections, threads, and — via opt-in suites — a live PostgreSQL
+rehearsal database). PostgreSQL support is implemented and rehearsal-tested
+but not activated: SQLite remains the default and production backend, and
+no production cutover has been approved or performed.
 
 ## API Usage Examples
 
@@ -320,7 +363,12 @@ python -m coverage report -m
 
 An automatic pytest fixture points the database at a fresh temporary SQLite
 file for each test and reloads the in-memory cache, so tests do not interfere
-with each other or with the real `cards.db`.
+with each other or with the real `cards.db`. Ordinary runs never open a
+PostgreSQL connection: the PostgreSQL integration modules under `tests/`
+(`tests/test_postgres_live*.py`) stay inert unless
+`DATABASE_ALLOW_POSTGRES_IN_TESTS=1` is set and `CARDS_POSTGRES_TEST_URL`
+names the disposable `cards_api_test` database; a guard in `database.py`
+refuses any other PostgreSQL target under pytest.
 
 ### Manual Checks
 

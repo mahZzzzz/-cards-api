@@ -9,6 +9,7 @@ from app.auth import (
     router as auth_router,
 )
 from app.models import CommentCreate, CommentRead
+from app.cards import repository as card_repository
 from app.cards.router import router as cards_router
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -182,7 +183,8 @@ comment_store = comments
 comments_store = comments
 
 # Legacy read-only mirrors for callers that inspect these module attributes.
-# The authoritative counters live in app.state; these are refreshed by
+# The authoritative counters live in the database counters table; app.state
+# and these module attributes are per-process mirrors refreshed by
 # reload_storage_from_db() (and by the comment route still defined here).
 next_card_id = state.next_card_id
 next_comment_id = state.next_comment_id
@@ -227,30 +229,49 @@ app.include_router(cards_router)
         404: {"description": "Card not found"}
     }
 )
-async def create_comment(
+def create_comment(
     card_id: int,
     comment: CommentCreate,
     _user: dict = Depends(get_current_user),
 ):
     global next_comment_id
 
-    if card_id not in cards:
-        raise HTTPException(
-            status_code=404,
-            detail="Card not found"
+    # The parent-card existence check and the INSERT now happen together,
+    # inside one locked transaction in the repository, so the committed
+    # database—not this process's cache—decides whether the card is there. A
+    # stale cache can no longer reject a card that exists in the database, and
+    # a card another worker deleted can no longer let the INSERT through to
+    # trip the foreign key (a 500): a gone parent yields ``None`` and maps to
+    # the existing 404. The whole check-persist-publish section stays under the
+    # shared lock so this process's write-through mirror cannot tear or be
+    # overwritten out of order by a concurrent delete, matching the card
+    # routes; the transaction supplies the cross-worker guarantee.
+    with state.lock:
+        comment_id = database.create_comment(
+            {
+                "id": state.next_comment_id,
+                "card_id": card_id,
+                "author": _user["username"],
+                "text": comment.text,
+            }
         )
 
-    new_comment = CommentRead(
-        id=state.next_comment_id,
-        card_id=card_id,
-        author=_user["username"],
-        text=comment.text
-    )
+        if comment_id is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Card not found"
+            )
 
-    database.create_comment(new_comment.model_dump(mode="json"))
-    comments[new_comment.id] = new_comment
-    state.next_comment_id += 1
-    next_comment_id = state.next_comment_id
+        new_comment = CommentRead(
+            id=comment_id,
+            card_id=card_id,
+            author=_user["username"],
+            text=comment.text,
+        )
+
+        comments[new_comment.id] = new_comment
+        state.next_comment_id = max(state.next_comment_id, new_comment.id) + 1
+        next_comment_id = state.next_comment_id
 
     return new_comment
 
@@ -262,17 +283,27 @@ async def create_comment(
         404: {"description": "Card not found"}
     }
 )
-async def list_comments(
+def list_comments(
     card_id: int,
     _user: dict = Depends(get_current_user),
 ):
-    if card_id not in cards:
+    # The card-existence check and the comment read come from the database, so
+    # a card created or deleted by another worker is handled correctly even
+    # when this process cache is stale, and comments a different connection
+    # committed are listed without a local mirror. Rows are read in ``id``
+    # order, which is creation order because comment IDs are allocated
+    # monotonically, preserving the insertion-order listing this endpoint has
+    # always returned.
+    if database.get_card(card_id) is None:
         raise HTTPException(
             status_code=404,
             detail="Card not found"
         )
 
-    return [comment for comment in comments.values() if comment.card_id == card_id]
+    return [
+        CommentRead.model_validate(row)
+        for row in database.list_comments(card_id)
+    ]
 
 
 
@@ -351,19 +382,28 @@ async def preview_prd(
                 )
             )
 
-        # OCR counts against both the PRD and OCR quotas atomically.
-        _enforce_ai_quota(_user, quotas)
+        # OCR counts against both the PRD and OCR quotas atomically. The
+        # quota gate opens a database connection, so it runs on the
+        # threadpool like every other blocking section.
+        await run_in_threadpool(_enforce_ai_quota, _user, quotas)
 
         try:
+            # Duplicate detection compares the drafts against the committed
+            # board, not this worker's cache: cards another connection created
+            # or deleted are reflected in ``possible_duplicate`` even when the
+            # local mirror is stale. The read opens a database connection, so
+            # it runs on the threadpool like every other blocking section.
+            # Rows carry the same keys as the previously dumped ``CardRead``
+            # models (id, title, description, status, assignee).
+            existing_cards = await run_in_threadpool(
+                card_repository.list_cards
+            )
 
             breakdown = await run_in_threadpool(
                 generate_prd_breakdown,
                 str(pdf_path),
                 use_ocr,
-                existing_cards=[
-                    card.model_dump()
-                    for card in cards.values()
-                ],
+                existing_cards=existing_cards,
             )
 
         except PdfLimitError as error:
@@ -429,7 +469,10 @@ async def assistant_chat(
             detail="Message cannot be empty",
         )
 
-    _enforce_ai_quota(
+    # The quota gate hits the database; keep it off the event loop like the
+    # provider call below it.
+    await run_in_threadpool(
+        _enforce_ai_quota,
         _user,
         [
             (
@@ -440,10 +483,12 @@ async def assistant_chat(
         ],
     )
 
-    current_cards = [
-        card.model_dump(mode="json")
-        for card in cards.values()
-    ]
+    # The board context comes from the database, not this process's cache, so
+    # what the assistant answers from and validates proposals against is the
+    # committed state, including writes made by other workers. The read opens
+    # a database connection, so it runs on the threadpool; the rows carry the
+    # same keys the previously dumped ``CardRead`` models produced.
+    current_cards = await run_in_threadpool(card_repository.list_cards)
 
     try:
         reply, proposal = await run_in_threadpool(

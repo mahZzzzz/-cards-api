@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Project: university Cards Board application — FastAPI + SQLite backend and a vanilla JavaScript frontend.
+Project: university Cards Board application — FastAPI backend (SQLite by default; optional PostgreSQL on `feature/postgresql-alembic`) and a vanilla JavaScript frontend.
 
 ## Rules
 

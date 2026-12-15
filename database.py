@@ -1,7 +1,14 @@
 
+import os
 import sqlite3
+import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from app.postgres_adapter import PostgresConnection
+from app.sql import backend_for, execute as execute_sql
 
 DB_PATH = Path(__file__).resolve().parent / "cards.db"
 
@@ -14,61 +21,427 @@ LOGIN_ATTEMPT_MAX_ROWS = 10_000
 # Separate from login_attempts: AI quotas must never lock out logins.
 AI_USAGE_MAX_ROWS = 10_000
 
+# Database backend selection.
+#
+# SQLite remains the default. DATABASE_URL is optional, validated when a
+# connection is requested, and never silently falls back to SQLite.
+# PostgreSQL opens a connection only when explicitly selected and its pinned
+# psycopg driver is installed. PostgreSQL schema creation is never automatic:
+# it stays an explicit Alembic operation. When PostgreSQL is selected, startup
+# runs a read-only preflight (preflight_postgres) instead, so an unavailable
+# or incompatible database fails clearly before the application serves data.
+
+SQLITE_BACKEND = "sqlite"
+POSTGRESQL_BACKEND = "postgresql"
+
+SUPPORTED_SQLITE_SCHEMES = frozenset({"sqlite"})
+SUPPORTED_POSTGRES_SCHEMES = frozenset(
+    {"postgres", "postgresql", "postgresql+psycopg"}
+)
+
+# Explicit opt-in for future PostgreSQL integration tests. Ordinary pytest
+# runs must never open a PostgreSQL connection by accident.
+ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
+
+# Startup preflight expectations for a PostgreSQL-backed application. The
+# revision must match the single Alembic head and the table list must match
+# the Alembic baseline (and the SQLite bootstrap tables created below).
+# tests/test_postgres_preflight.py pins both to their authoritative sources so
+# a future migration cannot drift silently.
+POSTGRES_BASELINE_REVISION = "0001_initial"
+
+ALEMBIC_VERSION_TABLE = "alembic_version"
+
+POSTGRES_REQUIRED_TABLES = (
+    "ai_usage",
+    "cards",
+    "comments",
+    "counters",
+    "login_attempts",
+    "sessions",
+    "users",
+)
+
+# Upper bound for one PostgreSQL connection attempt, in seconds. libpq waits
+# indefinitely by default, so an unreachable host would otherwise occupy a
+# request worker thread (or stall the startup preflight) on every operation.
+# Statements already running on an established connection are unaffected.
+POSTGRES_CONNECT_TIMEOUT_SECONDS = 10
+
+
+class DatabaseConfigurationError(RuntimeError):
+    """The selected database configuration is invalid or unsupported."""
+
+
+class PostgresInTestsError(DatabaseConfigurationError):
+    """A pytest run tried to use the PostgreSQL backend."""
+
+
+class PostgresBackendUnavailable(DatabaseConfigurationError):
+    """PostgreSQL is configured but its runtime driver is unavailable."""
+
+
+class PostgresPreflightError(DatabaseConfigurationError):
+    """The configured PostgreSQL database is missing or not the Cards schema."""
+
+
+class UserAlreadyExistsError(Exception):
+    """A user with the requested username already exists."""
+
+
+@dataclass(frozen=True)
+class DatabaseConfig:
+    """Validated backend selection for one connection attempt."""
+
+    backend: str
+    sqlite_path: Path | None = None
+    url: str | None = None
+
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - python-dotenv is a dependency
+    load_dotenv = None
+
+if load_dotenv is not None:
+    # Do not depend on llm.py being imported first: configuration must be
+    # available whichever module imports database first. Real environment
+    # variables take precedence over .env values.
+    load_dotenv()
+
+
+def _sqlite_config(path: Path) -> DatabaseConfig:
+    return DatabaseConfig(backend=SQLITE_BACKEND, sqlite_path=Path(path))
+
+
+def _require_hierarchical_url(raw: str, scheme: str) -> None:
+    if not raw.casefold().startswith(f"{scheme}://"):
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must use the form scheme://..., for example "
+            "sqlite:///cards.db or postgresql://user@host/database."
+        )
+
+
+def _parse_sqlite_url(parsed) -> DatabaseConfig:
+    if parsed.netloc:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must not include a host."
+        )
+
+    if parsed.query or parsed.fragment:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must not include query or fragment "
+            "parts."
+        )
+
+    path_text = unquote(parsed.path)
+
+    if path_text.startswith("/"):
+        # Follow the sqlite URL convention: sqlite:///cards.db is relative,
+        # sqlite:////var/lib/cards.db is absolute, and sqlite:///C:/cards.db
+        # is a Windows absolute path.
+        path_text = path_text[1:]
+
+    if not path_text:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL sqlite URLs must name a file path, for example "
+            "sqlite:///cards.db."
+        )
+
+    if path_text == ":memory:":
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must not select in-memory SQLite; this application "
+            "opens a new connection for every operation."
+        )
+
+    return _sqlite_config(Path(path_text))
+
+
+def _parse_postgres_url(raw: str, parsed) -> DatabaseConfig:
+    try:
+        parsed.port
+    except ValueError as error:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL has an invalid port."
+        ) from error
+
+    if not parsed.path.strip("/"):
+        raise DatabaseConfigurationError(
+            "DATABASE_URL PostgreSQL URLs must include a database name."
+        )
+
+    return DatabaseConfig(backend=POSTGRESQL_BACKEND, url=raw)
+
+
+def _postgres_driver_url(url: str) -> str:
+    """Return a URL string the psycopg driver accepts.
+
+    ``postgres://`` and the SQLAlchemy-style ``postgresql+psycopg://`` are
+    accepted by configuration; psycopg expects the plain ``postgresql://``
+    scheme.
+    """
+
+    for prefix in ("postgresql+psycopg://", "postgres://"):
+        if url.casefold().startswith(prefix):
+            return "postgresql://" + url[len(prefix):]
+
+    return url
+
+
+def parse_database_url(value: str | None) -> DatabaseConfig:
+    """Validate DATABASE_URL and return the selected backend.
+
+    An unset or blank value selects SQLite at the current ``DB_PATH``. Invalid
+    or unsupported URLs raise instead of silently falling back to SQLite.
+    """
+
+    if value is None or not value.strip():
+        return _sqlite_config(DB_PATH)
+
+    raw = value.strip()
+
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as error:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL is not a valid URL."
+        ) from error
+
+    scheme = parsed.scheme.lower()
+
+    if not scheme:
+        raise DatabaseConfigurationError(
+            "DATABASE_URL must include a scheme, for example "
+            "sqlite:///cards.db or postgresql://user@host/database."
+        )
+
+    if scheme in SUPPORTED_SQLITE_SCHEMES:
+        _require_hierarchical_url(raw, scheme)
+        return _parse_sqlite_url(parsed)
+
+    if scheme in SUPPORTED_POSTGRES_SCHEMES:
+        _require_hierarchical_url(raw, scheme)
+        return _parse_postgres_url(raw, parsed)
+
+    raise DatabaseConfigurationError(
+        f"Unsupported DATABASE_URL scheme {parsed.scheme!r}. Supported "
+        "schemes are sqlite, postgres, postgresql and postgresql+psycopg."
+    )
+
+
+def get_database_config() -> DatabaseConfig:
+    """Resolve DATABASE_URL lazily so tests can patch ``DB_PATH``."""
+
+    return parse_database_url(os.environ.get("DATABASE_URL"))
+
+
+def _running_under_pytest() -> bool:
+    return (
+        "PYTEST_CURRENT_TEST" in os.environ
+        or "pytest" in sys.modules
+    )
+
+
+def _postgres_tests_allowed() -> bool:
+    value = os.environ.get(ALLOW_POSTGRES_IN_TESTS_ENV, "")
+    return value.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _ensure_postgres_allowed() -> None:
+    if _running_under_pytest() and not _postgres_tests_allowed():
+        raise PostgresInTestsError(
+            "Refusing to use a PostgreSQL DATABASE_URL during pytest. "
+            "Ordinary tests must run on isolated SQLite. Set "
+            f"{ALLOW_POSTGRES_IN_TESTS_ENV}=1 only for explicit PostgreSQL "
+            "integration tests."
+        )
+
+
+def _open_postgres_connection(url: str):
+    """Open a psycopg connection and expose it through the DB-API adapter.
+
+    The driver is imported lazily so SQLite runs never need psycopg. Neither
+    the URL nor driver error text is echoed, because connection errors can
+    contain deployment details. The connect attempt is bounded by
+    ``POSTGRES_CONNECT_TIMEOUT_SECONDS`` so request-path workers and the
+    startup preflight cannot hang indefinitely on an unreachable host.
+    """
+
+    try:
+        import psycopg
+    except ImportError as error:
+        raise PostgresBackendUnavailable(
+            "DATABASE_URL selects PostgreSQL, but the psycopg driver is not "
+            "installed. Install the pinned dependency from requirements.txt "
+            'with: python -m pip install "psycopg[binary]".'
+        ) from error
+
+    try:
+        raw_connection = psycopg.connect(
+            _postgres_driver_url(url),
+            connect_timeout=POSTGRES_CONNECT_TIMEOUT_SECONDS,
+        )
+    except Exception as error:
+        raise DatabaseConfigurationError(
+            "Could not open the configured PostgreSQL connection "
+            f"({type(error).__name__}). Verify the server, database name and "
+            "credentials outside the application; the URL is not echoed."
+        ) from error
+
+    return PostgresConnection(raw_connection)
+
 
 def get_connection():
-    connection = sqlite3.connect(DB_PATH)
+    """Open a connection for the configured backend.
+
+    SQLite remains the default. PostgreSQL is used only when DATABASE_URL
+    explicitly selects it and the psycopg driver is installed; the returned
+    adapter translates placeholders, commits/rolls back and closes through the
+    same DB-API surface as sqlite3.
+    """
+
+    config = get_database_config()
+
+    if config.backend == POSTGRESQL_BACKEND:
+        _ensure_postgres_allowed()
+        connection = _open_postgres_connection(config.url)
+        return _configure_connection(connection, config.backend)
+
+    connection = sqlite3.connect(config.sqlite_path)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+    return _configure_connection(connection, config.backend)
+
+
+def _configure_connection(connection, backend: str):
+    """Apply backend-specific connection settings.
+
+    SQLite needs foreign-key enforcement enabled per connection. PostgreSQL
+    enforces foreign keys by default, so a PostgreSQL connection must never
+    receive SQLite-only PRAGMA statements.
+    """
+
+    if backend == SQLITE_BACKEND:
+        execute_sql(connection, "PRAGMA foreign_keys = ON")
+
     return connection
 
 
-def _seed_counter(connection, name: str, table: str):
-    """Ensure a counter is at least one greater than the largest stored ID."""
+def _begin_sqlite_write(connection):
+    """Take SQLite's write lock before a read-modify-write sequence.
 
-    maximum = connection.execute(
+    Deferred transactions can fail when a transaction that has already read
+    tries to upgrade to a writer while another process holds the lock.
+    ``BEGIN IMMEDIATE`` avoids that upgrade race. PostgreSQL relies on
+    row-level locks and explicit advisory locks instead.
+    """
+
+    if backend_for(connection) != SQLITE_BACKEND:
+        return
+
+    if not connection.in_transaction:
+        execute_sql(connection, "BEGIN IMMEDIATE")
+
+
+def _seed_counter(connection, name: str, table: str):
+    """Ensure a counter is at least one greater than the largest stored ID.
+
+    The comparison and update happen in one UPSERT so concurrent
+    initialisation can only raise a counter, never rewind it.
+    """
+
+    _begin_sqlite_write(connection)
+
+    maximum = execute_sql(
+        connection,
         f"SELECT COALESCE(MAX(id), 0) FROM {table}"
     ).fetchone()[0]
     minimum = maximum + 1
 
-    row = connection.execute(
-        "SELECT value FROM counters WHERE name = ?",
-        (name,),
-    ).fetchone()
-
-    if row is None:
-        connection.execute(
-            "INSERT INTO counters (name, value) VALUES (?, ?)",
-            (name, minimum),
-        )
-    elif row["value"] < minimum:
-        connection.execute(
-            "UPDATE counters SET value = ? WHERE name = ?",
-            (minimum, name),
-        )
+    execute_sql(
+        connection,
+        """
+        INSERT INTO counters (name, value)
+        VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            value = CASE
+                WHEN counters.value < excluded.value
+                THEN excluded.value
+                ELSE counters.value
+            END
+        """,
+        (name, minimum),
+    )
 
 
 def _bump_counter(connection, name: str, minimum: int):
-    """Raise a counter to at least the supplied minimum value."""
+    """Raise a counter to at least the supplied minimum value.
 
-    row = connection.execute(
-        "SELECT value FROM counters WHERE name = ?",
+    This is a single monotonic UPSERT, so concurrent writers never overwrite
+    a larger value with a smaller one.
+    """
+
+    execute_sql(
+        connection,
+        """
+        INSERT INTO counters (name, value)
+        VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            value = CASE
+                WHEN counters.value < excluded.value
+                THEN excluded.value
+                ELSE counters.value
+            END
+        """,
+        (name, minimum),
+    )
+
+
+_SQLITE_SUPPORTS_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def _allocate_counter(connection, name: str, table: str) -> int:
+    """Atomically claim and return the next ID for a counter.
+
+    The increment and read are one statement on PostgreSQL and on SQLite
+    versions that support ``RETURNING``. Older SQLite versions perform the
+    increment and read inside the write transaction opened by
+    :func:`_seed_counter`, which is equally serialised.
+    """
+
+    _seed_counter(connection, name, table)
+
+    if (
+        backend_for(connection) == SQLITE_BACKEND
+        and not _SQLITE_SUPPORTS_RETURNING
+    ):
+        execute_sql(
+            connection,
+            "UPDATE counters SET value = value + 1 WHERE name = ?",
+            (name,),
+        )
+        value = execute_sql(
+            connection,
+            "SELECT value FROM counters WHERE name = ?",
+            (name,),
+        ).fetchone()[0]
+        return value - 1
+
+    row = execute_sql(
+        connection,
+        """
+        UPDATE counters
+        SET value = value + 1
+        WHERE name = ?
+        RETURNING value
+        """,
         (name,),
     ).fetchone()
-
-    if row is None:
-        connection.execute(
-            "INSERT INTO counters (name, value) VALUES (?, ?)",
-            (name, minimum),
-        )
-    elif row["value"] < minimum:
-        connection.execute(
-            "UPDATE counters SET value = ? WHERE name = ?",
-            (minimum, name),
-        )
+    return row[0] - 1
 
 
 def _get_counter(connection, name: str) -> int:
-    row = connection.execute(
+    row = execute_sql(
+        connection,
         "SELECT value FROM counters WHERE name = ?",
         (name,),
     ).fetchone()
@@ -77,6 +450,7 @@ def _get_counter(connection, name: str) -> int:
 
 # Public aliases used by app.cards.repository. The private names stay for
 # existing internal callers.
+allocate_counter = _allocate_counter
 bump_counter = _bump_counter
 get_counter = _get_counter
 
@@ -89,14 +463,153 @@ def _repository():
     return repository
 
 
+def _postgres_object_exists(connection, name: str) -> bool:
+    """Return True when the connection resolves an unqualified table name.
+
+    ``to_regclass`` walks the active ``search_path`` exactly like the
+    application's unqualified queries do, and it returns NULL for a missing
+    table instead of raising and aborting the read transaction. The probe is
+    read-only.
+    """
+
+    row = execute_sql(
+        connection,
+        "SELECT to_regclass(?) IS NOT NULL",
+        (name,),
+    ).fetchone()
+    return row is not None and bool(row[0])
+
+
+def _read_postgres_schema_state(connection):
+    """Probe table visibility and Alembic revisions without writing anything.
+
+    Returns ``(missing_tables, revisions)``. Both probes stay inside one
+    read-only transaction so concurrent DDL cannot split the view the
+    application is about to depend on.
+    """
+
+    with connection:
+        missing = tuple(
+            table
+            for table in POSTGRES_REQUIRED_TABLES
+            if not _postgres_object_exists(connection, table)
+        )
+        revisions: tuple[str, ...] = ()
+
+        if _postgres_object_exists(connection, ALEMBIC_VERSION_TABLE):
+            rows = execute_sql(
+                connection,
+                "SELECT version_num FROM alembic_version "
+                "ORDER BY version_num",
+            ).fetchall()
+            revisions = tuple(str(row[0]) for row in rows)
+
+    return missing, revisions
+
+
+def _check_postgres_schema_state(missing, revisions) -> None:
+    """Turn observed preflight state into an actionable error, or pass.
+
+    Messages name tables and revision markers only. They never include the
+    connection URL, credentials or driver error text.
+    """
+
+    if missing:
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: the configured database "
+            "is missing required tables: " + ", ".join(missing) + ". Online "
+            "PostgreSQL Alembic migrations are disabled in this build, so "
+            "create or repair the schema with the reviewed offline workflow: "
+            "generate the baseline DDL with 'alembic -x "
+            "db_url=postgresql+psycopg://user@host/database upgrade head "
+            "--sql', apply it to the configured database with psql, and see "
+            "docs/sqlite-to-postgres-data-migration.md; or point DATABASE_URL "
+            "at the Cards database. The URL is not echoed."
+        )
+
+    if not revisions:
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: alembic_version is "
+            "missing or empty, so the database was not prepared by Alembic. "
+            "Online PostgreSQL migrations are disabled in this build: "
+            "prepare the schema by generating the baseline with 'alembic -x "
+            "db_url=postgresql+psycopg://user@host/database upgrade head "
+            "--sql', reviewing it, applying it with psql (see "
+            "docs/sqlite-to-postgres-data-migration.md), or point DATABASE_URL "
+            "at the Cards database."
+        )
+
+    if revisions != (POSTGRES_BASELINE_REVISION,):
+        found = ", ".join(revisions)
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: alembic_version contains "
+            f"{found!r}; expected exactly {POSTGRES_BASELINE_REVISION!r}. "
+            "Bring the database to this application's Alembic revision with "
+            "the reviewed offline SQL workflow (online PostgreSQL migrations "
+            "are disabled in this build; see "
+            "docs/sqlite-to-postgres-data-migration.md) before starting it."
+        )
+
+
+def preflight_postgres() -> None:
+    """Verify the configured PostgreSQL database without modifying it.
+
+    SQLite selections return immediately so SQLite initialization is
+    unchanged. For PostgreSQL this opens one connection, probes the baseline
+    tables and the Alembic revision marker, and closes the connection. It
+    never creates, alters or drops anything. Driver and connection failures
+    keep their existing ``DatabaseConfigurationError`` behaviour; schema
+    mismatches raise ``PostgresPreflightError``. No message echoes the URL or
+    credentials, and the pytest opt-in guard is enforced before connecting.
+    """
+
+    config = get_database_config()
+
+    if config.backend != POSTGRESQL_BACKEND:
+        return
+
+    _ensure_postgres_allowed()
+    connection = _open_postgres_connection(config.url)
+
+    try:
+        missing, revisions = _read_postgres_schema_state(connection)
+    except DatabaseConfigurationError:
+        raise
+    except Exception as error:
+        # Only the exception type is reported: driver messages can contain
+        # deployment details such as host, role or database names.
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: the configured database "
+            f"could not be inspected ({type(error).__name__}). Verify the "
+            "server is reachable and the configured role may read "
+            "alembic_version and the application tables; the URL is not "
+            "echoed."
+        ) from error
+    finally:
+        connection.close()
+
+    _check_postgres_schema_state(missing, revisions)
+
+
 def initialize_database():
-    """Create database tables if they do not exist."""
+    """Create SQLite tables if they do not exist.
+
+    PostgreSQL schema management stays an explicit Alembic operation, so this
+    function never creates PostgreSQL tables or seeds counters. When
+    PostgreSQL is selected it runs the read-only startup preflight instead,
+    which fails fast when the database is unavailable or not the expected
+    baseline schema.
+    """
+
+    if get_database_config().backend == POSTGRESQL_BACKEND:
+        preflight_postgres()
+        return
 
     connection = get_connection()
 
     try:
         with connection:
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS cards (
                     id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -106,7 +619,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS comments (
                     id INTEGER PRIMARY KEY,
                     card_id INTEGER NOT NULL,
@@ -116,7 +629,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS counters (
                     name TEXT PRIMARY KEY,
                     value INTEGER NOT NULL
@@ -125,7 +638,7 @@ def initialize_database():
 
             # Authentication tables. These are additive only and never
             # touch existing cards, comments, or counters.
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY,
                     username TEXT NOT NULL UNIQUE,
@@ -136,7 +649,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY,
                     user_id INTEGER NOT NULL,
@@ -145,7 +658,7 @@ def initialize_database():
                 )
             """)
 
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS login_attempts (
                     attempt_key TEXT PRIMARY KEY,
                     failed_count INTEGER NOT NULL,
@@ -155,7 +668,7 @@ def initialize_database():
             """)
 
             # AI quotas are scoped to the authenticated user and route.
-            connection.execute("""
+            execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS ai_usage (
                     user_id INTEGER NOT NULL,
                     route TEXT NOT NULL,
@@ -185,10 +698,22 @@ def save_card(card: dict):
     return _repository().save_card(card)
 
 
+def update_card(card_id: int, transform):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().update_card(card_id, transform)
+
+
 def load_cards():
     """Backward-compatible wrapper for the cards repository."""
 
     return _repository().load_cards()
+
+
+def get_card(card_id: int):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().get_card(card_id)
 
 
 def create_comment(comment: dict):
@@ -203,6 +728,12 @@ def load_comments():
     return _repository().load_comments()
 
 
+def list_comments(card_id: int):
+    """Backward-compatible wrapper for the cards repository."""
+
+    return _repository().list_comments(card_id)
+
+
 def delete_card(card_id: int) -> bool:
     """Backward-compatible wrapper for the cards repository."""
 
@@ -215,6 +746,21 @@ def get_next_ids():
     return _repository().get_next_ids()
 
 
+def _is_unique_violation(error: Exception) -> bool:
+    """Return True for a SQLite or DB-API unique-constraint failure."""
+
+    if isinstance(error, sqlite3.IntegrityError):
+        return "unique" in str(error).casefold()
+
+    if getattr(error, "sqlstate", None) == "23505":
+        return True
+
+    if getattr(error, "pgcode", None) == "23505":
+        return True
+
+    return getattr(getattr(error, "diag", None), "sqlstate", None) == "23505"
+
+
 def create_user(
     username: str,
     password_hash: str,
@@ -224,22 +770,45 @@ def create_user(
     """Insert an authentication user and return its ID."""
 
     connection = get_connection()
+    backend = backend_for(connection)
+
+    sql = """
+        INSERT INTO users (
+            username, password_hash, role, created_at
+        )
+        VALUES (?, ?, ?, ?)
+    """
+
+    if backend == POSTGRESQL_BACKEND:
+        # psycopg has no cursor.lastrowid; ask PostgreSQL to return the value.
+        sql += " RETURNING id"
+
+    user_id = None
 
     try:
-        with connection:
-            cursor = connection.execute(
-                """
-                INSERT INTO users (
-                    username, password_hash, role, created_at
+        try:
+            with connection:
+                cursor = execute_sql(
+                    connection,
+                    sql,
+                    (username, password_hash, role, created_at),
                 )
-                VALUES (?, ?, ?, ?)
-                """,
-                (username, password_hash, role, created_at),
-            )
+
+                if backend == POSTGRESQL_BACKEND:
+                    user_id = cursor.fetchone()[0]
+                else:
+                    user_id = cursor.lastrowid
+        except Exception as error:
+            if _is_unique_violation(error):
+                raise UserAlreadyExistsError(
+                    "A user with this username already exists."
+                ) from error
+
+            raise
     finally:
         connection.close()
 
-    return cursor.lastrowid
+    return user_id
 
 
 def get_user_by_username(username: str):
@@ -248,7 +817,8 @@ def get_user_by_username(username: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             "SELECT * FROM users WHERE username = ?",
             (username,),
         ).fetchone()
@@ -264,7 +834,8 @@ def get_user_by_id(user_id: int):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             "SELECT * FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
@@ -280,7 +851,8 @@ def count_users() -> int:
     connection = get_connection()
 
     try:
-        return connection.execute(
+        return execute_sql(
+            connection,
             "SELECT COUNT(*) FROM users"
         ).fetchone()[0]
     finally:
@@ -294,7 +866,8 @@ def update_user_password_hash(user_id: int, password_hash: str) -> bool:
 
     try:
         with connection:
-            cursor = connection.execute(
+            cursor = execute_sql(
+                connection,
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (password_hash, user_id),
             )
@@ -315,7 +888,8 @@ def create_session(
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO sessions (token_hash, user_id, expires_at)
                 VALUES (?, ?, ?)
@@ -332,7 +906,8 @@ def get_session(token_hash: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             """
             SELECT
                 sessions.token_hash,
@@ -359,7 +934,8 @@ def delete_session(token_hash: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM sessions WHERE token_hash = ?",
                 (token_hash,),
             )
@@ -374,7 +950,8 @@ def delete_expired_sessions(now_iso: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM sessions WHERE expires_at <= ?",
                 (now_iso,),
             )
@@ -388,7 +965,8 @@ def get_login_attempt(attempt_key: str):
     connection = get_connection()
 
     try:
-        row = connection.execute(
+        row = execute_sql(
+            connection,
             """
             SELECT
                 attempt_key,
@@ -428,7 +1006,8 @@ def record_login_failure(
     try:
         with connection:
             # One UPSERT keeps concurrent failures from losing increments.
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO login_attempts (
                     attempt_key, failed_count, window_started_at, locked_until
@@ -465,7 +1044,8 @@ def record_login_failure(
             )
 
             # Drop expired records and cap the table under spray attacks.
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 DELETE FROM login_attempts
                 WHERE window_started_at <= ?
@@ -474,12 +1054,14 @@ def record_login_failure(
                 (window_start_iso, now_iso),
             )
 
-            total = connection.execute(
+            total = execute_sql(
+                connection,
                 "SELECT COUNT(*) FROM login_attempts"
             ).fetchone()[0]
 
             if total > max_rows:
-                connection.execute(
+                execute_sql(
+                    connection,
                     """
                     DELETE FROM login_attempts
                     WHERE attempt_key IN (
@@ -502,7 +1084,8 @@ def clear_login_failures(attempt_key: str):
 
     try:
         with connection:
-            connection.execute(
+            execute_sql(
+                connection,
                 "DELETE FROM login_attempts WHERE attempt_key = ?",
                 (attempt_key,),
             )
@@ -527,40 +1110,73 @@ def consume_ai_quotas(
     longest_window = max(window for _, _, window in quotas)
 
     connection = get_connection()
+    backend = backend_for(connection)
 
     try:
-        # Serialize the read/check/write sequence across processes.
-        connection.execute("BEGIN IMMEDIATE")
+        if backend == POSTGRESQL_BACKEND:
+            # Serialise the read/check/write sequence for this user. A
+            # transaction-scoped advisory lock is released automatically by
+            # COMMIT or ROLLBACK, so a rejected request cannot leave the user
+            # blocked. PostgreSQL starts the transaction on this statement.
+            execute_sql(
+                connection,
+                "SELECT pg_advisory_xact_lock(?)",
+                (user_id,),
+            )
+        else:
+            # Serialize the read/check/write sequence across SQLite
+            # processes.
+            execute_sql(connection, "BEGIN IMMEDIATE")
 
         # Expire stale windows and cap the table under abuse.
-        connection.execute(
+        execute_sql(
+            connection,
             "DELETE FROM ai_usage WHERE window_started_at <= ?",
             (now_epoch - longest_window,),
         )
 
-        total = connection.execute(
+        total = execute_sql(
+            connection,
             "SELECT COUNT(*) FROM ai_usage"
         ).fetchone()[0]
 
         if total > AI_USAGE_MAX_ROWS:
-            connection.execute(
-                """
-                DELETE FROM ai_usage
-                WHERE rowid IN (
-                    SELECT rowid
-                    FROM ai_usage
-                    ORDER BY window_started_at, user_id, route
-                    LIMIT ?
+            if backend == POSTGRESQL_BACKEND:
+                # rowid is SQLite-only. Prune by the composite primary key.
+                execute_sql(
+                    connection,
+                    """
+                    DELETE FROM ai_usage
+                    WHERE (user_id, route) IN (
+                        SELECT user_id, route
+                        FROM ai_usage
+                        ORDER BY window_started_at, user_id, route
+                        LIMIT ?
+                    )
+                    """,
+                    (total - AI_USAGE_MAX_ROWS,),
                 )
-                """,
-                (total - AI_USAGE_MAX_ROWS,),
-            )
+            else:
+                execute_sql(
+                    connection,
+                    """
+                    DELETE FROM ai_usage
+                    WHERE rowid IN (
+                        SELECT rowid
+                        FROM ai_usage
+                        ORDER BY window_started_at, user_id, route
+                        LIMIT ?
+                    )
+                    """,
+                    (total - AI_USAGE_MAX_ROWS,),
+                )
 
         decisions = []
         retry_after = 0
 
         for route, limit, window_seconds in quotas:
-            row = connection.execute(
+            row = execute_sql(
+                connection,
                 """
                 SELECT window_started_at, request_count
                 FROM ai_usage
@@ -593,7 +1209,8 @@ def consume_ai_quotas(
             return max(1, retry_after)
 
         for route, started_at, current_count in decisions:
-            connection.execute(
+            execute_sql(
+                connection,
                 """
                 INSERT INTO ai_usage (
                     user_id, route, window_started_at, request_count
@@ -617,4 +1234,11 @@ def consume_ai_quotas(
 
 if __name__ == "__main__":
     initialize_database()
-    print("SQLite database initialized successfully!")
+
+    if get_database_config().backend == POSTGRESQL_BACKEND:
+        print(
+            "PostgreSQL startup preflight passed; the schema is managed by "
+            "Alembic and nothing was created."
+        )
+    else:
+        print("SQLite database initialized successfully!")

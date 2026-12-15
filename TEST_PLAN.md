@@ -1,20 +1,35 @@
 # Test Plan — Cards Board
 
-Source of requirements: `spec.md` (Acceptance Criteria, lines 101–111).
+Source of requirements: `spec.md` (Acceptance Criteria section).
 Source of tests: `tests/` (pytest + FastAPI `TestClient`).
 
-All tests use an isolated temporary SQLite database provided by
-`tests/conftest.py`, so the real `cards.db` is not touched.
+Ordinary automated runs use an isolated temporary SQLite database provided
+by `tests/conftest.py`, so the real `cards.db` is not touched and no
+PostgreSQL connection is opened. The PostgreSQL integration modules
+(`tests/test_postgres_live*.py`, 24 tests) run only when
+`DATABASE_ALLOW_POSTGRES_IN_TESTS=1` is set **and** `CARDS_POSTGRES_TEST_URL`
+names the disposable `cards_api_test` database; a guard in `database.py`
+refuses any other PostgreSQL target under pytest, and none of them can
+open the real `cards.db`.
 
 ## Latest reported test run
 
-> **Latest reported run — not a new execution for this document.**
+> **Latest reported run — full default suite, 2026-12-15.**
 >
-> `python -m pytest tests -q` → **92 passed, 1 warning** (12.18s).
+> `python -m pytest tests -q` → **819 passed, 24 skipped** (~100 s).
+>
+> The 24 skips are exactly the opt-in live PostgreSQL tests
+> (`tests/test_postgres_live.py`, `test_postgres_live_api.py`,
+> `test_postgres_live_cross_worker.py`,
+> `test_postgres_live_comment_delete_race.py`,
+> `test_postgres_live_preflight.py`). Their live execution is recorded in the
+> branch history (commits `ef5739e`, `ca82e68`, `18e477f`, `daf52ea`: the
+> PostgreSQL verification and Batch D commits, run against the disposable
+> `cards_api_test` rehearsal database). That execution is opt-in, not part of
+> CI, and is not treated as production-cutover evidence.
 >
 > The warning is a pre-existing PyMuPDF `fitz` deprecation notice, unrelated
-> to test outcomes. No pass/fail claim in this document comes from a
-> re-run performed while writing it.
+> to test outcomes.
 
 ## Coverage by acceptance criterion
 
@@ -82,7 +97,10 @@ All tests use an isolated temporary SQLite database provided by
 - **Requirement:** The board assistant and PRD preview use the persisted board state.
 - **Tests:** `test_assistant.py::test_assistant_searches_and_returns_real_board_data`, `test_assistant_proposes_card_creation_without_writing`, `test_create_proposal_treats_null_description_as_empty`, `test_create_proposal_omits_blank_assignee`, `test_text_only_proposal_claim_returns_no_proposal`, `test_assistant_proposes_card_move_without_writing`, `test_assistant_proposes_comment_without_writing`, `test_assistant_rejects_move_for_missing_card`, `test_assistant_rejects_illegal_status_move`, `test_assistant_rejects_invalid_card_proposal`, `test_assistant_rejects_invalid_comment_proposal`, `test_assistant_allows_only_one_proposal`, `test_llm_failure_returns_503_without_writes`, `test_llm_chat_completion_falls_back_to_next_model`, `test_endpoint_falls_back_when_primary_model_fails`; `test_prd_preview.py::test_successful_pdf_preview_with_mocked_ai`, `test_preview_does_not_create_board_cards`, `test_non_pdf_upload_is_rejected`, `test_invalid_pdf_content_is_rejected`, `test_empty_pdf_upload_is_rejected`, `test_unreadable_pdf_returns_422`, `test_oversized_pdf_is_rejected`, `test_invalid_generated_drafts_return_422`
 - **Expected result:** Assistant answers from current board data through tool calls, produces read-only proposals (no automatic writes), handles tool/model failures, and returns `503` when all models fail; PRD preview returns drafts/ambiguities without creating cards and enforces `400`/`413`/`422` upload rules.
-- **Status:** Partial — see gaps 6 and 7.
+- **Status:** Covered as of Batch D5. Previously *Partial* because of gaps 6
+  and 7 below; `tests/test_db_backed_ai_context.py` now proves the assistant
+  and PRD preview answer from independently committed database rows (and that
+  the duplicate flag follows the persisted board), with the provider stubbed.
 
 ## Remaining coverage gaps
 
@@ -91,8 +109,54 @@ All tests use an isolated temporary SQLite database provided by
 3. **Restart realism:** persistence tests reload in-memory state rather than restarting the OS process. Only `test_application_startup_loads_persisted_state` exercises the application startup path.
 4. **Persistence of an assignee removal** across reload is not tested (only assignment/change is persisted), nor is the full workflow persisted beyond `ready`.
 5. **Whitespace-only comment `author`/`text`** is not tested (only `""`), and `404` on `GET /cards/{id}/comments` is tested only for a deleted card, not a never-existing card.
-6. **Assistant board persistence:** assistant tests populate the board in-process and do not reload storage first, so "uses the *persisted* board state" is not directly proven.
-7. **PRD duplicate detection:** `similar_cards` is always mocked to `[]`, so the PRD preview's dependency on existing board cards is not exercised.
+6. **Assistant board persistence.** ~~assistant tests populate the board
+   in-process and do not reload storage first~~ — **Closed by Batch D5**:
+   `tests/test_db_backed_ai_context.py` drives both AI routes against rows
+   committed through independent connections and asserts the stale cache
+   mirror never decides the answer.
+7. **PRD duplicate detection.** ~~`similar_cards` is always mocked to `[]`~~ —
+   **Closed by Batch D5**: `test_prd_preview_duplicate_flag_follows_the_committed_board`
+   uses a `similar_cards` fake that consumes the DB-backed existing cards.
+
+## Coverage added after the original plan (PostgreSQL/Alembic and Batch D1–D5)
+
+The suite grew well beyond the original plan during this branch (verified:
+819 passed / 24 skipped, 2026-12-15). New families, by area:
+
+- **Backend selection and safety guards:** `test_database_config.py` (URL
+  parsing, fail-fast, pytest PG refusal), `test_postgres_live_guard.py`
+  (offline meta-tests of the opt-in gate itself).
+- **Dialect seam and adapter (offline, fake driver):** `test_sql_execution.py`,
+  `test_postgres_adapter.py`, `test_postgres_sql_compat.py`.
+- **Alembic:** `test_alembic_schema.py` (SQLite online + real-`cards.db`
+  refusal + schema parity), `test_alembic_postgres.py` (offline DDL rendering,
+  online-PG refusal).
+- **Startup preflight:** `test_postgres_preflight.py` (rejection matrix,
+  message redaction, anti-drift pins against the Alembic head).
+- **Data migration:** `test_data_migration.py` (engine + CLI against a fake
+  target; source immutability, redaction, rollback, counters, sequences).
+- **Concurrency and event loop:** `test_concurrency_safety.py`,
+  `test_event_loop_nonblocking.py`.
+- **Batch D1–D5 database-authoritative paths:**
+  `test_db_backed_card_reads.py`, `test_db_backed_card_writes.py`,
+  `test_db_backed_comments.py`, `test_db_backed_ai_context.py`,
+  `test_cross_worker_consistency.py` (independent same-process connections
+  and threads; SQLite `BEGIN IMMEDIATE` serialization).
+- **Opt-in live PostgreSQL (the 24 skips, requiring a real server):**
+  `test_postgres_live.py` (repository truth on a real server, including
+  rollback/counter semantics and placeholder translation),
+  `test_postgres_live_api.py` (full FastAPI lifespan/HTTP/auth/quota stack
+  over PostgreSQL), `test_postgres_live_cross_worker.py` (row-lock races),
+  `test_postgres_live_comment_delete_race.py` (FK lock order),
+  `test_postgres_live_preflight.py` (read-only live preflight).
+
+Known remaining holes relevant to a future cutover (deliberately out of scope
+of this plan's original ACs): no automated live-server test of
+`app/data_migration`; PostgreSQL branches of `repository.update_card` /
+`delete_card` are pinned offline only by source-shape assertions, with real
+behaviour proven exclusively by the skipped live modules; no offline test
+composes a failed PostgreSQL preflight with application startup; and the
+OS-process restart realism of gap 3 still stands.
 
 ## Out of scope of `spec.md` (tested behaviors)
 

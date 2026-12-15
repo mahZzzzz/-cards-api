@@ -2,9 +2,9 @@
 
 ## Purpose
 
-The Cards Board is a small project-management application for tracking task cards through a fixed workflow. It provides a FastAPI REST API, a SQLite persistence layer, and a vanilla JavaScript Kanban-style frontend.
+The Cards Board is a small project-management application for tracking task cards through a fixed workflow. It provides a FastAPI REST API, a persistence layer (SQLite by default; PostgreSQL is selectable via `DATABASE_URL` on the `feature/postgresql-alembic` branch and is not the activated default), and a vanilla JavaScript Kanban-style frontend.
 
-The board lets users create cards, move them through stages, assign an owner, and add comments. Data is stored in SQLite and survives backend restarts.
+The board lets users create cards, move them through stages, assign an owner, and add comments. Data is stored in the configured database — SQLite by default — and survives backend restarts.
 
 ## Card Fields
 
@@ -59,7 +59,7 @@ Backward moves, including `review` → `in_progress`, remain forbidden; no rewor
 | POST | `/auth/login` | Exchanges a username and password for a bearer token. |
 | POST | `/auth/logout` | Revokes the bearer token; returns `204`. |
 
-All endpoints except `GET /`, `GET /health`, `POST /auth/login`, and `POST /auth/logout` require `Authorization: Bearer <token>`. A missing, invalid, or expired token returns `401`.
+All endpoints except `GET /`, `GET /health`, and `POST /auth/login` require `Authorization: Bearer <token>`. `POST /auth/logout` also requires a valid bearer token because it revokes the token presented with the request. A missing, invalid, or expired token returns `401`.
 
 The assistant's **answers are read-only**. It may additionally return a proposed `create_card`, `move_card`, or `add_comment` action. That proposal is not a database write: it is applied only when the user explicitly confirms it in the frontend, which then calls the normal card and comment endpoints and is subject to their usual validation and authorization checks.
 
@@ -127,9 +127,17 @@ Comment `author` sent in a request body is ignored. The stored author is always 
 
 ## SQLite Persistence
 
+Implementation note (2026-12, `feature/postgresql-alembic`): SQLite remains
+the default and production backend described by this contract. A PostgreSQL
+backend is selectable through `DATABASE_URL` (adapter, Alembic baseline,
+startup preflight and migration tooling are implemented and verified by
+opt-in live tests against a disposable rehearsal database), but it is not
+activated by default and no production cutover has been performed. The rules
+below describe the SQLite path.
+
 - Data is stored in `cards.db` using the `cards`, `comments`, and `counters` tables.
 - Authentication and quota state use additional `users`, `sessions`, `login_attempts`, and `ai_usage` tables.
-- On startup, the schema is initialized and persisted cards and comments are loaded into the application.
+- On startup with SQLite, the schema is initialized and persisted cards and comments are loaded into the application. When PostgreSQL is selected, startup never creates schema: it runs a read-only preflight against the Alembic-managed database and refuses to boot unless the baseline tables and the `0001_initial` revision are present.
 - Card and comment writes are persisted immediately, so data survives backend restarts.
 - Card and comment IDs are tracked in the `counters` table and are never reused after deletion or restart. Existing databases without counters are initialized from their highest stored IDs.
 - Deleting a card removes the card and its comments in one database transaction.

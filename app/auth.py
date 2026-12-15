@@ -386,12 +386,24 @@ def ensure_bootstrap_admin():
             "starting the API."
         )
 
-    database.create_user(
-        username,
-        hash_password(password),
-        "admin",
-        _utcnow().isoformat(),
-    )
+    try:
+        database.create_user(
+            username,
+            hash_password(password),
+            "admin",
+            _utcnow().isoformat(),
+        )
+    except database.UserAlreadyExistsError:
+        # Another process may have won the startup race between count_users()
+        # and the INSERT. Treat an existing admin with the same configured
+        # username as success; anything else is still a real configuration
+        # error and must fail startup.
+        existing = database.get_user_by_username(username)
+
+        if existing is not None and existing["role"] == "admin":
+            return
+
+        raise
 
 
 @router.post("/auth/login", response_model=TokenResponse)
