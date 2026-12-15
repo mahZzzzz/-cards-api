@@ -34,8 +34,11 @@ single-process in-memory cache. See
 for layer responsibilities and limitations.
 
 An explicitly invoked, offline-tested SQLite → PostgreSQL data migration
-command exists. PostgreSQL has an opt-in psycopg connection path, but SQLite
-remains the default and online PostgreSQL Alembic migrations remain disabled.
+command exists. PostgreSQL has an opt-in psycopg connection path. When
+`DATABASE_URL` selects PostgreSQL, startup first runs a read-only preflight
+that verifies connectivity, the baseline tables and the `0001_initial`
+Alembic revision, and refuses to boot otherwise; SQLite remains the default
+and online PostgreSQL Alembic migrations remain disabled.
 See
 [SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
 for prerequisites, commands, verification and the remaining blockers.

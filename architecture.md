@@ -70,7 +70,7 @@ migration or production cutover.
 | `app/postgres_adapter.py` | Dormant PostgreSQL DB-API and row adapter preparation; not wired into `get_connection` | `PostgresConnection`, `Row`, `Cursor` |
 | `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
 | `migrations/`, `alembic.ini` | Alembic baseline `0001_initial`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial` |
-| `database.py` | Connection factory and backend selection, schema bootstrap, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `consume_ai_quotas` |
+| `database.py` | Connection factory and backend selection, schema bootstrap, PostgreSQL startup preflight, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `preflight_postgres`, `consume_ai_quotas` |
 | `app/auth.py` | Password hashing, token issue/verify, login/logout, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
 | `app/models.py` | Pydantic contracts, status enum, transition table, text validation | 6-21, 51-84, 96-138 |
 | `app/security_logging.py` | Structured, bounded audit events | 1-94 |
@@ -115,7 +115,8 @@ CORS exists only to constrain which browser origins may call the API.
 - Startup creates the schema, bootstraps the first admin and hydrates the cache
   (`lifespan` → `initialize_storage` → `database.initialize_database`,
   `ensure_bootstrap_admin`, `reload_storage_from_db`). Alembic is
-  operator-invoked and is not run at startup.
+  operator-invoked and is not run at startup; when PostgreSQL is selected,
+  startup instead runs the read-only preflight described in §4.
 
 ---
 
@@ -161,9 +162,15 @@ still the default and production database:
   unchanged, while PostgreSQL receives `%s` placeholders and escaped `%`
   characters.
 - PostgreSQL receives no SQLite `PRAGMA` statements. `initialize_database`
-  returns without connecting when PostgreSQL is selected, so startup never
-  creates PostgreSQL tables and schema changes remain an explicit Alembic
-  operation.
+  never creates PostgreSQL tables: when PostgreSQL is selected it runs
+  `preflight_postgres`, a read-only startup check that opens one connection,
+  verifies the seven baseline tables (via `to_regclass`, so `search_path`
+  visibility matches the application's unqualified queries) and that
+  `alembic_version` contains exactly `0001_initial`, then closes it. Missing
+  tables, a missing or empty revision, an unexpected revision and inspection
+  failures raise `PostgresPreflightError` without echoing the URL or
+  credentials; connection and driver failures keep their existing error
+  behaviour. Schema changes remain an explicit Alembic operation.
 - The Alembic baseline `0001_initial` reproduces the legacy seven-table schema
   for SQLite online migrations and for PostgreSQL offline SQL generation.
   `migrations/env.py` refuses the project's real `cards.db`, and online
@@ -485,7 +492,7 @@ because the suite is green.
 | **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | Every statement in `database.py` uses `?` binds; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads are written to one fixed temp filename; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); N-4 `_INVISIBLE_TEXT_CHARS` rejects filler-only input; SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`, `app/models.py:_has_meaningful_text`; `tests/test_blank_text_validation.py`, `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); `database._seed_counter` interpolates a table name through an f-string (internal constants only, but undocumented); Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
 | **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; N-3 removes free username spraying; N-4 quarantines operator scripts | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
-| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — the Alembic baseline is operator-invoked and there is no schema-revision check or startup integrity check; no documented backup/restore |
+| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the `0001_initial` revision, but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
 | **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion and both AI `503` paths | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; card create/update, comment creation and AI `429` quota rejections are unaudited; no traceback is ever recorded (`logger.exception` unused); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py` | Still open: three `detail=str(error)` responses in `preview_prd` can leak parser wording; no `@app.exception_handler` or catch-all, so a missing `GROQ_API_KEY` (`KeyError`) on `/prd/preview` or a SQLite `OperationalError` yields a bare `500` without security headers and without an audit event; `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
@@ -553,7 +560,8 @@ budget exhaustion no proposal is returned.
     event.
 11. **PostgreSQL readiness is unverified.** Configuration, the opt-in psycopg
     connection path, dialect-compatible SQL, the Alembic baseline, concurrency
-    SQL branches and the offline migration command exist, but no live PostgreSQL
+    SQL branches, the read-only startup preflight (`preflight_postgres`) and
+    the offline migration command exist, but no live PostgreSQL
     server verification, online PostgreSQL migration, real data migration or
     production cutover has been completed. SQLite remains the production
     database.
@@ -569,7 +577,7 @@ separate ADR file).
 | ID | Decision | Consequence |
 |---|---|---|
 | AD-01 | Layered monolith with function-style modules; Cards extracted to a per-feature Router → Service → Repository slice; no DI container | Clear Cards boundaries; the rest of the code keeps the legacy layout (ADR 0001) |
-| AD-02 | SQLite as the default runtime store, file-based, no ORM; Alembic baseline `0001_initial` owns schema history, but startup still only calls `initialize_database` for SQLite | Zero-ops persistence; limited concurrency; PostgreSQL connectivity exists but schema changes and startup data setup are never automatic |
+| AD-02 | SQLite as the default runtime store, file-based, no ORM; Alembic baseline `0001_initial` owns schema history; startup only calls `initialize_database`, which bootstraps SQLite and runs a read-only preflight on PostgreSQL | Zero-ops persistence; limited concurrency; PostgreSQL connectivity exists but schema changes and startup data setup are never automatic, and an unavailable or non-baseline PostgreSQL schema now fails startup |
 | AD-03 | In-memory cache with SQLite write-through | Fast reads; single-worker constraint (§5) |
 | AD-04 | Persisted ID counters with atomic in-transaction allocation, no reuse | Stable IDs across restarts, deletes and concurrent writers; cache mirrors remain per-process |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
@@ -654,7 +662,10 @@ only Starlette's generic response.
   default and fail-fast validation), dialect-neutral SQL execution, an opt-in
   psycopg connection/row adapter (`app/sql.py`, `app/postgres_adapter.py`), the
   Alembic baseline `0001_initial` with SQLite online migrations and PostgreSQL
-  offline DDL only, concurrency safeguards (atomic counter allocation,
+  offline DDL only, a read-only PostgreSQL startup preflight
+  (`database.preflight_postgres`) that refuses to boot against a database
+  without the baseline tables or the `0001_initial` revision, concurrency
+  safeguards (atomic counter allocation,
   quota/login UPSERTs, SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory-lock and
   composite-key branches), and the offline-tested
   `python -m app.data_migration` tooling. Live-server connection verification,
@@ -689,6 +700,7 @@ only Starlette's generic response.
   `tests/test_persian_search.py`, `tests/test_repo_hygiene.py`,
   `tests/test_database_config.py`, `tests/test_sql_execution.py`,
   `tests/test_postgres_adapter.py`, `tests/test_postgres_sql_compat.py`,
+  `tests/test_postgres_preflight.py`, `tests/test_postgres_live_preflight.py`,
   `tests/test_alembic_schema.py`, `tests/test_alembic_postgres.py`,
   `tests/test_concurrency_safety.py` and `tests/test_data_migration.py`. An
   earlier revision recorded a `pytest tests` run of 359 passed after the N-3

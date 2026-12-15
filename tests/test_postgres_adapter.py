@@ -382,10 +382,79 @@ def test_postgres_connection_failures_do_not_echo_the_url(monkeypatch):
     assert "RuntimeError" in message
 
 
+class PreflightCursor:
+    def __init__(self, rows):
+        self._rows = list(rows)
+        self.description = None
+        self.rowcount = -1
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class PreflightConnection:
+    """Raw fake connection answering only the Batch B startup preflight.
+
+    Any SQL beyond the read-only probes (CREATE TABLE, PRAGMA, INSERT, ...)
+    raises, so this fake pins the guarantee that initialize_database never
+    creates or modifies a PostgreSQL schema.
+    """
+
+    def __init__(self, tables, revisions):
+        self.tables = set(tables)
+        self.revisions = tuple(revisions)
+        self.calls = []
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+
+        if "to_regclass" in sql:
+            name = params[0]
+            return PreflightCursor([(name in self.tables,)])
+
+        if "FROM alembic_version" in sql:
+            return PreflightCursor(
+                [(revision,) for revision in self.revisions]
+            )
+
+        raise AssertionError(f"startup issued unexpected SQL on PostgreSQL: {sql}")
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        self.closed = True
+
+
 def test_initialize_database_never_creates_postgres_schema(monkeypatch):
     configure_postgres(monkeypatch)
-    connect_calls, _ = install_fake_psycopg(monkeypatch)
+    connection = PreflightConnection(
+        tuple(database.POSTGRES_REQUIRED_TABLES) + ("alembic_version",),
+        (database.POSTGRES_BASELINE_REVISION,),
+    )
+
+    module = types.ModuleType("psycopg")
+    module.connect = lambda url: connection
+    monkeypatch.setitem(sys.modules, "psycopg", module)
 
     assert database.initialize_database() is None
-    # No connection, CREATE TABLE, PRAGMA or counter seeding is attempted.
-    assert connect_calls == []
+    # Startup only issues the read-only preflight probes and closes the
+    # connection again; no CREATE TABLE, PRAGMA, INSERT or counter seeding.
+    statements = [sql for sql, _ in connection.calls]
+    assert statements
+    assert all(
+        sql.strip().upper().startswith("SELECT") for sql in statements
+    )
+    assert connection.closed is True

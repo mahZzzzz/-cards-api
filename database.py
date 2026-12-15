@@ -27,7 +27,9 @@ AI_USAGE_MAX_ROWS = 10_000
 # connection is requested, and never silently falls back to SQLite.
 # PostgreSQL opens a connection only when explicitly selected and its pinned
 # psycopg driver is installed. PostgreSQL schema creation is never automatic:
-# it stays an explicit Alembic operation.
+# it stays an explicit Alembic operation. When PostgreSQL is selected, startup
+# runs a read-only preflight (preflight_postgres) instead, so an unavailable
+# or incompatible database fails clearly before the application serves data.
 
 SQLITE_BACKEND = "sqlite"
 POSTGRESQL_BACKEND = "postgresql"
@@ -41,6 +43,25 @@ SUPPORTED_POSTGRES_SCHEMES = frozenset(
 # runs must never open a PostgreSQL connection by accident.
 ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 
+# Startup preflight expectations for a PostgreSQL-backed application. The
+# revision must match the single Alembic head and the table list must match
+# the Alembic baseline (and the SQLite bootstrap tables created below).
+# tests/test_postgres_preflight.py pins both to their authoritative sources so
+# a future migration cannot drift silently.
+POSTGRES_BASELINE_REVISION = "0001_initial"
+
+ALEMBIC_VERSION_TABLE = "alembic_version"
+
+POSTGRES_REQUIRED_TABLES = (
+    "ai_usage",
+    "cards",
+    "comments",
+    "counters",
+    "login_attempts",
+    "sessions",
+    "users",
+)
+
 
 class DatabaseConfigurationError(RuntimeError):
     """The selected database configuration is invalid or unsupported."""
@@ -52,6 +73,10 @@ class PostgresInTestsError(DatabaseConfigurationError):
 
 class PostgresBackendUnavailable(DatabaseConfigurationError):
     """PostgreSQL is configured but its runtime driver is unavailable."""
+
+
+class PostgresPreflightError(DatabaseConfigurationError):
+    """The configured PostgreSQL database is missing or not the Cards schema."""
 
 
 class UserAlreadyExistsError(Exception):
@@ -427,15 +452,136 @@ def _repository():
     return repository
 
 
+def _postgres_object_exists(connection, name: str) -> bool:
+    """Return True when the connection resolves an unqualified table name.
+
+    ``to_regclass`` walks the active ``search_path`` exactly like the
+    application's unqualified queries do, and it returns NULL for a missing
+    table instead of raising and aborting the read transaction. The probe is
+    read-only.
+    """
+
+    row = execute_sql(
+        connection,
+        "SELECT to_regclass(?) IS NOT NULL",
+        (name,),
+    ).fetchone()
+    return row is not None and bool(row[0])
+
+
+def _read_postgres_schema_state(connection):
+    """Probe table visibility and Alembic revisions without writing anything.
+
+    Returns ``(missing_tables, revisions)``. Both probes stay inside one
+    read-only transaction so concurrent DDL cannot split the view the
+    application is about to depend on.
+    """
+
+    with connection:
+        missing = tuple(
+            table
+            for table in POSTGRES_REQUIRED_TABLES
+            if not _postgres_object_exists(connection, table)
+        )
+        revisions: tuple[str, ...] = ()
+
+        if _postgres_object_exists(connection, ALEMBIC_VERSION_TABLE):
+            rows = execute_sql(
+                connection,
+                "SELECT version_num FROM alembic_version "
+                "ORDER BY version_num",
+            ).fetchall()
+            revisions = tuple(str(row[0]) for row in rows)
+
+    return missing, revisions
+
+
+def _check_postgres_schema_state(missing, revisions) -> None:
+    """Turn observed preflight state into an actionable error, or pass.
+
+    Messages name tables and revision markers only. They never include the
+    connection URL, credentials or driver error text.
+    """
+
+    if missing:
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: the configured database "
+            "is missing required tables: " + ", ".join(missing) + ". Create "
+            "or repair the schema with the Alembic baseline "
+            "(python -m alembic upgrade head) or point DATABASE_URL at the "
+            "Cards database. The URL is not echoed."
+        )
+
+    if not revisions:
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: alembic_version is "
+            "missing or empty, so the database was not prepared by Alembic. "
+            "Run python -m alembic upgrade head against the configured "
+            "database or point DATABASE_URL at the Cards database."
+        )
+
+    if revisions != (POSTGRES_BASELINE_REVISION,):
+        found = ", ".join(revisions)
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: alembic_version contains "
+            f"{found!r}; expected exactly {POSTGRES_BASELINE_REVISION!r}. "
+            "Apply the Alembic revision this application was built against "
+            "before starting it."
+        )
+
+
+def preflight_postgres() -> None:
+    """Verify the configured PostgreSQL database without modifying it.
+
+    SQLite selections return immediately so SQLite initialization is
+    unchanged. For PostgreSQL this opens one connection, probes the baseline
+    tables and the Alembic revision marker, and closes the connection. It
+    never creates, alters or drops anything. Driver and connection failures
+    keep their existing ``DatabaseConfigurationError`` behaviour; schema
+    mismatches raise ``PostgresPreflightError``. No message echoes the URL or
+    credentials, and the pytest opt-in guard is enforced before connecting.
+    """
+
+    config = get_database_config()
+
+    if config.backend != POSTGRESQL_BACKEND:
+        return
+
+    _ensure_postgres_allowed()
+    connection = _open_postgres_connection(config.url)
+
+    try:
+        missing, revisions = _read_postgres_schema_state(connection)
+    except DatabaseConfigurationError:
+        raise
+    except Exception as error:
+        # Only the exception type is reported: driver messages can contain
+        # deployment details such as host, role or database names.
+        raise PostgresPreflightError(
+            "PostgreSQL startup preflight failed: the configured database "
+            f"could not be inspected ({type(error).__name__}). Verify the "
+            "server is reachable and the configured role may read "
+            "alembic_version and the application tables; the URL is not "
+            "echoed."
+        ) from error
+    finally:
+        connection.close()
+
+    _check_postgres_schema_state(missing, revisions)
+
+
 def initialize_database():
     """Create SQLite tables if they do not exist.
 
-    PostgreSQL schema management stays an explicit Alembic operation. This
-    function therefore returns without connecting for PostgreSQL; startup
-    never creates PostgreSQL tables or seeds counters.
+    PostgreSQL schema management stays an explicit Alembic operation, so this
+    function never creates PostgreSQL tables or seeds counters. When
+    PostgreSQL is selected it runs the read-only startup preflight instead,
+    which fails fast when the database is unavailable or not the expected
+    baseline schema.
     """
 
     if get_database_config().backend == POSTGRESQL_BACKEND:
+        preflight_postgres()
         return
 
     connection = get_connection()
@@ -1051,6 +1197,9 @@ if __name__ == "__main__":
     initialize_database()
 
     if get_database_config().backend == POSTGRESQL_BACKEND:
-        print("PostgreSQL schema is managed by Alembic; nothing was created.")
+        print(
+            "PostgreSQL startup preflight passed; the schema is managed by "
+            "Alembic and nothing was created."
+        )
     else:
         print("SQLite database initialized successfully!")
