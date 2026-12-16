@@ -7,7 +7,13 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 import importer
 import prd_service
-from schemas import Breakdown, CardDraft
+from schemas import (
+    Breakdown,
+    BreakdownPreview,
+    CardDraft,
+    CardDraftPreview,
+    DuplicateMatch,
+)
 
 
 client = TestClient(main_module.app)
@@ -128,10 +134,129 @@ def test_successful_pdf_preview_with_mocked_ai(monkeypatch):
             "dependencies": [],
             "prd_section": "Page 1",
             "possible_duplicate": False,
+            "duplicate_matches": [],
         }
     ]
 
     assert client.get("/cards").json() == []
+
+
+# B1.1: the preview response is additive only. Cards keep every legacy field
+# and gain a defaulted ``duplicate_matches`` list; the generation models used
+# for the LLM prompt are untouched.
+
+
+def test_preview_keeps_legacy_fields_and_defaults_duplicate_matches(monkeypatch):
+    monkeypatch.setattr(
+        prd_service,
+        "extract_pdf_sections",
+        lambda path, **kwargs: pdf_sections(),
+    )
+    monkeypatch.setattr(
+        prd_service,
+        "structured_completion",
+        lambda **kwargs: Breakdown(
+            cards=[
+                CardDraft(
+                    title="Build Login",
+                    goal="Allow users to sign in.",
+                    acceptance_criteria=["Valid credentials are accepted."],
+                    dependencies=[],
+                    prd_section="Page 1",
+                    possible_duplicate=True,
+                )
+            ],
+            ambiguities=[],
+        ),
+    )
+
+    response = post_pdf()
+
+    assert response.status_code == 200
+    card = response.json()["cards"][0]
+    assert set(card) == {
+        "title",
+        "goal",
+        "acceptance_criteria",
+        "dependencies",
+        "prd_section",
+        "possible_duplicate",
+        "duplicate_matches",
+    }
+    assert card["possible_duplicate"] is False
+    assert card["duplicate_matches"] == []
+
+
+def test_preview_models_serialize_duplicate_matches():
+    preview = BreakdownPreview.model_validate(
+        {
+            "cards": [
+                {
+                    "title": "Build Login",
+                    "goal": "Allow users to sign in.",
+                    "acceptance_criteria": ["Valid credentials are accepted."],
+                    "dependencies": [],
+                    "prd_section": "Page 1",
+                    "possible_duplicate": True,
+                    "duplicate_matches": [
+                        {
+                            "id": 42,
+                            "title": "Existing login screen",
+                            "similarity": 0.87,
+                        }
+                    ],
+                }
+            ],
+            "ambiguities": [],
+        }
+    )
+
+    match = preview.cards[0].duplicate_matches[0]
+    assert (match.id, match.title, match.similarity) == (
+        42,
+        "Existing login screen",
+        0.87,
+    )
+    assert preview.cards[0].possible_duplicate is True
+    dumped = preview.model_dump()
+    assert dumped["cards"][0]["possible_duplicate"] is True
+    assert dumped["cards"][0]["duplicate_matches"] == [
+        {
+            "id": 42,
+            "title": "Existing login screen",
+            "similarity": 0.87,
+        }
+    ]
+
+
+def test_preview_models_leave_the_generation_schema_unchanged():
+    generation_fields = CardDraft.model_json_schema()["properties"]
+    preview_fields = CardDraftPreview.model_json_schema()["properties"]
+
+    assert "duplicate_matches" not in generation_fields
+    assert "duplicate_matches" not in Breakdown.model_json_schema()["properties"]
+    assert "duplicate_matches" in preview_fields
+
+    defaulted = CardDraftPreview(
+        title="Build Login",
+        goal="Allow users to sign in.",
+        acceptance_criteria=["Valid credentials are accepted."],
+        dependencies=[],
+        prd_section="Page 1",
+    )
+    assert defaulted.possible_duplicate is False
+    assert defaulted.duplicate_matches == []
+
+
+def test_duplicate_match_id_is_optional():
+    match = DuplicateMatch(title="Existing card", similarity=0.5)
+
+    assert match.id is None
+    assert match.model_dump() == {
+        "id": None,
+        "title": "Existing card",
+        "similarity": 0.5,
+    }
 
 
 def test_non_pdf_upload_is_rejected():

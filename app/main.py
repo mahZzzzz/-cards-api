@@ -36,7 +36,7 @@ from importer import (
     pdf_page_count,
 )
 from prd_service import generate_prd_breakdown
-from schemas import Breakdown
+from schemas import Breakdown, BreakdownPreview
 
 from pydantic import BaseModel, Field
 from assistant_service import answer_board_request
@@ -467,7 +467,7 @@ def list_comments(
 
 
 
-@app.post("/prd/preview", response_model=Breakdown)
+@app.post("/prd/preview", response_model=BreakdownPreview)
 async def preview_prd(
     http_request: Request,
     file: UploadFile = File(...),
@@ -646,7 +646,10 @@ async def preview_prd(
                 ),
             ) from error
 
-    return breakdown
+    # B1.1: the endpoint answers with the additive preview contract. The
+    # generation result is unchanged; cards simply gain the defaulted
+    # ``duplicate_matches`` list until detection starts populating it.
+    return BreakdownPreview.model_validate(breakdown.model_dump())
 
 
 class AssistantMessage(BaseModel):
