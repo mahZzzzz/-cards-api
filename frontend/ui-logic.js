@@ -465,6 +465,56 @@
         };
     }
 
+    // -----------------------------------------------------------------------
+    // B1.3: advisory duplicate hints for PRD preview drafts
+    // -----------------------------------------------------------------------
+
+    // Turn a draft's ``duplicate_matches`` into display rows, or null when
+    // there is nothing to show (missing, non-array, empty, or entries without
+    // a usable title). The backend flag is advisory only: callers render this
+    // notice with textContent and never change selection/adding behaviour.
+    // Every returned string is plain text safe for textContent, including
+    // Persian titles passed through verbatim.
+    function duplicateMatchesView(rawMatches) {
+        if (!Array.isArray(rawMatches)) {
+            return null;
+        }
+
+        var rows = [];
+
+        for (var i = 0; i < rawMatches.length; i++) {
+            var match = rawMatches[i];
+
+            if (!match || typeof match !== "object") {
+                continue;
+            }
+
+            var title =
+                typeof match.title === "string" ? match.title.trim() : "";
+
+            if (!title) {
+                continue;
+            }
+
+            var similarity = match.similarity;
+            var score =
+                typeof similarity === "number" && Number.isFinite(similarity)
+                    ? similarity.toFixed(2)
+                    : null;
+
+            rows.push({ title: title, score: score });
+        }
+
+        if (rows.length === 0) {
+            return null;
+        }
+
+        return {
+            message: "Possible duplicate — review before adding",
+            matches: rows,
+        };
+    }
+
     return {
         VALID_ROLES: VALID_ROLES,
         sessionIsValid: sessionIsValid,
@@ -480,5 +530,6 @@
         assignmentClearPlan: assignmentClearPlan,
         assignmentDisplay: assignmentDisplay,
         nextStageAction: nextStageAction,
+        duplicateMatchesView: duplicateMatchesView,
     };
 });
