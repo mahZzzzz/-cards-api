@@ -259,6 +259,48 @@ def test_duplicate_match_id_is_optional():
     }
 
 
+def test_preview_returns_advisory_duplicate_matches(monkeypatch):
+    monkeypatch.setattr(
+        prd_service,
+        "extract_pdf_sections",
+        lambda path, **kwargs: pdf_sections(),
+    )
+    monkeypatch.setattr(
+        prd_service,
+        "structured_completion",
+        lambda **kwargs: make_breakdown(),
+    )
+    monkeypatch.setattr(
+        prd_service,
+        "similar_cards",
+        lambda *args, **kwargs: [
+            {
+                "id": 7,
+                "title": "Existing login screen",
+                "similarity": 0.91,
+            }
+        ],
+    )
+
+    response = post_pdf()
+
+    assert response.status_code == 200
+    cards = response.json()["cards"]
+
+    # Advisory only: the draft is still returned, with the match attached.
+    assert len(cards) == 1
+    card = cards[0]
+    assert card["possible_duplicate"] is True
+    assert card["duplicate_matches"] == [
+        {
+            "id": 7,
+            "title": "Existing login screen",
+            "similarity": 0.91,
+        }
+    ]
+    assert client.get("/cards").json() == []
+
+
 def test_non_pdf_upload_is_rejected():
     response = post_pdf(
         filename="notes.txt",

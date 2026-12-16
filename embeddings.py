@@ -7,6 +7,19 @@ from sentence_transformers import SentenceTransformer, util
 MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
+def _card_match_text(card: dict) -> str:
+    """Build the text compared for an existing card.
+
+    Title + description as in evaluation Condition C, falling back to the
+    title alone when the description is missing or blank. Persian text is
+    passed through unchanged.
+    """
+
+    title = card["title"].strip()
+    description = (card.get("description") or "").strip()
+    return "\n".join(part for part in (title, description) if part)
+
+
 @lru_cache(maxsize=1)
 def get_embedding_model():
     """Load the multilingual embedding model only once."""
@@ -30,7 +43,7 @@ def similar_cards(
     model = get_embedding_model()
 
     titles = [
-        card["title"]
+        _card_match_text(card)
         for card in existing_cards
     ]
 

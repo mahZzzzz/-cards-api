@@ -9,15 +9,27 @@ from importer import (
 )
 from llm import structured_completion
 from prd_prompt import build_prd_messages
-from schemas import Breakdown
+from schemas import Breakdown, BreakdownPreview, DuplicateMatch
 from embeddings import similar_cards
+
+
+# Provisional PRD-preview-only duplicate hint threshold.
+#
+# Source: evals/results/duplicate-20261209T174409486030Z/report.md, Condition C
+# (title + goal vs title + description), selected on the dev split under the
+# pre-registered FPR<=0.05 rule. On the 40 synthetic, unreviewed pairs it
+# yielded 4 TP / 0 FP / 12 FN, i.e. high precision but recall ~0.25. It is
+# therefore advisory only: a match is a prompt for human review, never a
+# reason to block, skip or reject a card. The other callers of
+# ``similar_cards`` keep its 0.50 default unchanged.
+PRD_PREVIEW_DUPLICATE_THRESHOLD = 0.87
 
 
 def generate_prd_breakdown(
     pdf_path: str,
     use_ocr: bool = False,
     existing_cards: list[dict] | None = None,
-) -> Breakdown:
+) -> BreakdownPreview:
     """Generate validated draft cards from a PDF."""
 
     # Step 1: Extract PDF text
@@ -67,15 +79,24 @@ def generate_prd_breakdown(
 
 
     
-    # Check new drafts against existing board cards
-    for draft in breakdown.cards:
+    # Check new drafts against existing board cards. Comparison is draft
+    # title + goal vs existing title + description (Condition C). Matches are
+    # advisory: every draft is still returned and ``possible_duplicate`` only
+    # mirrors whether matches exist.
+    preview = BreakdownPreview.model_validate(breakdown.model_dump())
+
+    for draft in preview.cards:
         matches = similar_cards(
-            text=draft.title,
+            text=f"{draft.title}\n{draft.goal}",
             existing_cards=existing_cards or [],
+            threshold=PRD_PREVIEW_DUPLICATE_THRESHOLD,
         )
 
-        draft.possible_duplicate = bool(matches)
-
+        draft.duplicate_matches = [
+            DuplicateMatch(**match)
+            for match in matches
+        ]
+        draft.possible_duplicate = bool(draft.duplicate_matches)
 
     # Step 5: Return validated drafts
-    return breakdown
+    return preview
