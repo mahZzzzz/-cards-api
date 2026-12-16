@@ -10,8 +10,8 @@ body {
 }
 
 .foundation-shell {
-  max-width: 42rem;
-  margin: 4rem auto;
+  max-width: 76rem;
+  margin: 2rem auto;
   padding: 2rem;
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -21,4 +21,72 @@ body {
 .foundation-shell h1 {
   margin-top: 0;
   font-size: 1.5rem;
+}
+
+.foundation-note {
+  margin-top: 0;
+  color: #475569;
+}
+
+.board-shell {
+  margin-top: 1.5rem;
+}
+
+.board-state {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: #eef2f7;
+  color: #334155;
+}
+
+.board-state-error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(200px, 1fr));
+  gap: 1rem;
+  overflow-x: auto;
+  align-items: start;
+}
+
+.column {
+  background: #e9edf5;
+  border-radius: 0.75rem;
+  padding: 1rem;
+  min-height: 360px;
+}
+
+.column h2 {
+  margin: 0 0 1rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.card {
+  background: #ffffff;
+  border-radius: 0.625rem;
+  padding: 1rem;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.05);
+}
+
+.card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+
+.card p {
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
 }
