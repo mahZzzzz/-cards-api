@@ -31,6 +31,21 @@ jobs:
           python -m coverage run --source=app -m pytest tests/ -v  
           python -m coverage report -m
 
+  frontend-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Run frontend logic tests
+        run: node --test scripts/frontend-logic.test.mjs
+
   dependency-audit:
     runs-on: ubuntu-latest
 
