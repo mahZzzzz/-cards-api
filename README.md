@@ -313,11 +313,15 @@ real `cards.db`.
 
 ## Project Status
 
-The API includes persistence, bearer-token authentication with `admin` and
-`member` roles, status workflow enforcement, comments and assignment, an
-automated pytest suite, a read-only board assistant with confirmable proposals,
-PRD preview with selected-draft creation, and database-authoritative card,
-comment, assistant and PRD reads and writes (Batch D1–D5, verified across
+The API includes persistence, bearer-token authentication with `admin`,
+`member`, and `agent` roles (agent transition rules enforced server-side),
+status workflow enforcement, comments and assignment (free-text or
+identity-linked `assignee_id`), role-aware frontend identity, My Cards and
+assignment controls (E1–E4, pending a browser acceptance pass), an automated
+pytest suite plus Node.js frontend logic tests, a read-only board assistant
+with confirmable proposals, PRD preview with selected-draft creation, and
+database-authoritative card, comment, assistant and PRD reads and writes
+(Batch D1–D5, verified across
 independent connections, threads, and — via opt-in suites — a live PostgreSQL
 rehearsal database). PostgreSQL support is implemented and rehearsal-tested
 but not activated: SQLite remains the default and production backend, and
@@ -376,9 +380,10 @@ http://127.0.0.1:8000/docs
 
 ## Automated Testing
 
-The Cards API includes automated tests using pytest
-and FastAPI TestClient. The suite covers the API layer, authentication and
-authorization, persistence, AI quotas, the assistant proposal flow, and PRD
+The Cards API includes automated Python tests using pytest and FastAPI
+TestClient, plus a Node.js test suite for the pure frontend logic helpers in
+`frontend/ui-logic.js`. The Python suite covers the API layer, authentication
+and authorization, persistence, AI quotas, the assistant proposal flow, and PRD
 preview.
 
 ### Test Coverage
@@ -400,6 +405,8 @@ rather than relying on a fixed number here.
 - Persistence across restarts and non-reused IDs
 - Assistant proposals without automatic writes
 - PRD preview without board writes and upload limits
+- Frontend session/identity, My Cards, assignment, and agent status helpers
+  (Node.js)
 
 ### Running Tests
 
@@ -420,6 +427,13 @@ Run tests with coverage:
 ```bash
 python -m coverage run --source=app -m pytest tests -v
 python -m coverage report -m
+```
+
+Run the frontend logic tests with Node.js (CI uses Node.js 24; no npm install is
+required):
+
+```bash
+node --test scripts/frontend-logic.test.mjs
 ```
 
 ### Test Isolation

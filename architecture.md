@@ -1,7 +1,7 @@
 # Architecture & Security Review — Cards Board
 
-Project: FastAPI + SQLite (default backend; opt-in PostgreSQL on this
-branch) Cards Board with Board Assistant, PRD preview, and a
+Project: FastAPI + SQLite (default backend; opt-in PostgreSQL via
+`DATABASE_URL`) Cards Board with Board Assistant, PRD preview, and a
 vanilla-JS frontend.
 
 **Document status:** revised against the current tree after milestones M-1
@@ -183,8 +183,7 @@ still the default and production database:
   verifies the seven baseline tables (via `to_regclass`, so `search_path`
   visibility matches the application's unqualified queries) and that
   `alembic_version` contains exactly the application's head revision
-  (`0002_agent_role` as of the December 2026 agent-role foundation), then
-  closes it. Missing
+  (`0003_assignee_identity`, the current head), then closes it. Missing
   tables, a missing or empty revision, an unexpected revision and inspection
   failures raise `PostgresPreflightError` without echoing the URL or
   credentials; connection and driver failures keep their existing error
@@ -437,8 +436,9 @@ Events currently emitted: `auth.token.rejected` (reasons `missing_credentials`,
 `auth.login.rate_limited` (reasons `account_locked` and, since N-3,
 `ip_rate_limited`), `auth.login.succeeded`, `auth.logout`, `authz.denied`,
 `card.deleted`, `card.delete.not_found`, since N-2 the AI availability events
-`ai.prd.unavailable` and `ai.assistant.unavailable`, since M-13 Build A the
-request-boundary event `request.unhandled_error`, and since M-13 Build C the
+`ai.prd.unavailable` and `ai.assistant.unavailable`, since M-13 Build B the
+unexpected-PRD-failure event `ai.prd.unexpected_failure`, since M-13 Build A
+the request-boundary event `request.unhandled_error`, and since M-13 Build C the
 card mutation events: one `card.created` per successful `POST /cards`, one
 `card.updated` per successful `PATCH /cards/{card_id}` and one `comment.created`
 per successful `POST /cards/{card_id}/comments`. The update event carries
@@ -484,9 +484,10 @@ The former catch-all gap is closed by M-13 Build A: a `KeyError` for a missing
 security headers and one `request.unhandled_error` audit event instead of a
 bare Starlette response. `reload_storage_from_db` has no guard against an
 unparseable stored row, so a corrupt row still fails startup outside the
-request boundary. No exception outside that handler is logged with a traceback
-(`logger.exception` appears only there), and `app/auth.py:login` swallows
-rehash failures with a bare `except Exception`. AI quota `429` rejections and
+request boundary. Outside the catch-all handler and the M-13 Build B
+unexpected-PRD fall-back, no path logs a traceback (`logger.exception` appears
+only in those two places), and `app/auth.py:login` swallows rehash failures with
+a bare `except Exception`. AI quota `429` rejections and
 the failed card-update/comment paths (`404`, `409`, `422`) are not audited
 (the success events `card.created`, `card.updated` — status transitions
 included — and `comment.created` are, since M-13 Build C). Logging is not monitoring:
@@ -528,15 +529,18 @@ rule or correlation ID.
   (`sentence-transformers`, `instructor`, `groq`, `openai`, PyMuPDF) is installed
   for the API even though only the PRD/assistant paths use it.
 - CI (`.github/workflows/tests.yml`) has a `test` job running the suite with
-  coverage under Python 3.12 and a separate `dependency-audit` job that installs
+  coverage under Python 3.12, a `frontend-test` job running
+  `node --test scripts/frontend-logic.test.mjs` under Node.js 24 (no npm
+  dependencies), and a separate `dependency-audit` job that installs
   `pip-audit` and runs `pip-audit -r requirements.txt`. Workflow permissions are
   restricted to `contents: read`.
 - **A nightly audit is not supply-chain protection.** `pip-audit` reports known
   advisories at one moment; it does not pin hashes, verify what the venv
-  actually contains, sign or attest artifacts, or run on a schedule. Neither job
-  is documented as a required status check.
-- The workflow itself references `actions/checkout@v6` and
-  `actions/setup-python@v6` by mutable major tag rather than commit SHA.
+  actually contains, sign or attest artifacts, or run on a schedule. None of
+  the CI jobs is documented as a required status check.
+- The workflow itself references `actions/checkout@v6`,
+  `actions/setup-python@v6` and `actions/setup-node@v6` by mutable major tag
+  rather than commit SHA.
 - Runtime pulls material the repository does not pin or verify: the
   sentence-transformer model weights downloaded on first use in
   `embeddings.py`, and the external Tesseract binary invoked by `importer.py`.
@@ -567,14 +571,14 @@ because the suite is green.
 | ID and official category | Project-specific risk | Current mitigation | Status | Code / test evidence | Residual risk |
 |---|---|---|---|---|---|
 | **A01 Broken Access Control** | Single shared board: any authenticated member can read, patch and comment on every card; a missing dependency on a future route exposes writes | `get_current_user` on every data route, `require_admin` on `DELETE /cards/{id}`, the Batch D agent role gate inside the single card-update transaction (`spec → ready` and `review → done` denied to `agent` with one `authz.denied` event), comment author taken from the session (client `author` ignored), 401 evaluated before 403, header auth with no cookies | **Partial** | `app/auth.py:require_admin`, `app/cards/service.py:_validated_update`, `app/cards/router.py:update_card`, `app/main.py` route dependencies, `app/models.py:CommentCreate`; `tests/test_auth.py::test_member_cannot_delete_card`, `::test_invalid_token_takes_precedence_over_role_check`, `::test_comment_author_cannot_be_spoofed_by_member`, `tests/test_security_audit_log.py::test_authorization_denial_is_audited_once`, `tests/test_agent_authorization.py` | No card ownership, tenancy or per-card ACL (§7, ADR-P2; accepted by N-7 decision 1); agents keep member-level field-edit scope (open ownership decision, §19); protection depends on each new route remembering its dependency; no per-resource test coverage |
-| **A02 Security Misconfiguration** | Development defaults reaching production, exposed docs, over-wide CORS, undefined proxy trust | `get_environment` fails fast on unknown `APP_ENV`, `_docs_settings` removes Swagger/ReDoc/OpenAPI in production, `SECURITY_HEADERS` plus production CSP, explicit localhost CORS allow-list with `allow_credentials=False`, `.env`/`cards.db`/`sample_prds/` gitignored, CI `contents: read`, `pytest.ini` collection isolation | **Partial** | `app/main.py:get_environment`, `create_app`, `.gitignore`, `.github/workflows/tests.yml`, `pytest.ini`; `tests/test_security_headers.py`, `tests/test_repo_hygiene.py` | No TLS/HSTS; `APP_ENV` defaults to *development*; single-worker and `--reload` guidance is prose only; no trusted-proxy contract; no secret-scanning job |
+| **A02 Security Misconfiguration** | Development defaults reaching production, exposed docs, over-wide CORS, undefined proxy trust | `get_environment` fails fast on unknown `APP_ENV`, `_docs_settings` removes Swagger/ReDoc/OpenAPI in production, `SECURITY_HEADERS` plus production CSP, explicit localhost CORS allow-list with `allow_credentials=False`, `.env`/`cards.db`/`sample_prds/` gitignored, CI `contents: read`, `pytest.ini` collection isolation | **Partial** | `app/main.py:get_environment`, `create_app`, `.gitignore`, `.github/workflows/tests.yml`, `pytest.ini`; `tests/test_security_headers.py`, `tests/test_repo_hygiene.py` | No TLS/HSTS in the application; HTTPS, HSTS and frontend headers must be supplied by the reverse proxy/host (README, §13); `APP_ENV` defaults to *development*; single-worker deployment and `--reload` are prose-only local-development guidance; no trusted-proxy contract; no secret-scanning job |
 | **A03 Software Supply Chain Failures** | Transitive drift or typosquatting, a heavy unpinned-by-structure ML stack, runtime-downloaded model weights and an external Tesseract binary, mutable Action tags | Exact `==` pins in `requirements.txt` (including many transitive packages); separate `dependency-audit` CI job running `pip-audit`; parser and OCR cost caps | **Partial** | `requirements.txt`, `.github/workflows/tests.yml` (`dependency-audit` job), `embeddings.py`, `importer.py` | No hash-pinned lock file, SBOM or VEX; audit is not merge-gating and not scheduled; Actions pinned by major tag, not SHA; Hugging Face model revision and Tesseract binary are neither pinned nor verified; no runtime integrity monitoring |
-| **A04 Cryptographic Failures** | Credential and session exposure in transit and at rest; weak KDF; downgrade of stored hashes | `hash_password` scrypt with `SCRYPT_N` 2^17/r 8/p 1, 16-byte salt, 32-byte digest, explicit `SCRYPT_MAXMEM`; `verify_password` constant-time compare using stored parameters; `_parse_stored_hash` rejects malformed rows; `_password_hash_needs_rehash` upgrades without downgrading; opaque tokens with only `hash_token` digests stored; N-3 `MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH` = 15 | **Partial** | `app/auth.py`; `database.py` users/sessions; `tests/test_auth.py::test_new_hashes_use_hardened_parameters`, `::test_legacy_hash_still_verifies`, `::test_login_does_not_downgrade_stronger_hash`, `::test_login_stores_only_token_hash`, `::test_n3_bootstrap_rejects_short_password_without_creating_user` | Plain HTTP puts bearer tokens on the wire; SQLite is unencrypted; token lookup is an unsalted SHA-256 (acceptable for 256-bit random values but unrotated); the bootstrap policy checks length only — no composition, breach-list or rotation rule |
-| **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | Every statement in `database.py` uses `?` binds; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads are written to one fixed temp filename; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); N-4 `_INVISIBLE_TEXT_CHARS` rejects filler-only input; SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`, `app/models.py:_has_meaningful_text`; `tests/test_blank_text_validation.py`, `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); `database._seed_counter` interpolates a table name through an f-string (internal constants only, but undocumented); Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
-| **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; N-3 removes free username spraying; N-4 quarantines operator scripts | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
-| **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
-| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the application's head revision (`0002_agent_role`), but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
-| **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both AI `503` paths, every unhandled request failure via `request.unhandled_error` since M-13 Build A, and every successful card creation, update (with `status_changed`/`from_status`/`to_status` marking real moves) and comment creation via `card.created`, `card.updated` and `comment.created` since M-13 Build C | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`, `app/cards/router.py:create_card`, `update_card`, `app/main.py:create_comment`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `::test_card_creation_is_audited_once`, `::test_card_status_transition_is_audited_within_one_event`, `::test_comment_creation_is_audited_once_without_text`, `::test_card_mutations_are_audited_once_as_deployed`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; AI `429` quota rejections and the failed card-update/comment paths (`404`/`409`/`422`) are unaudited; outside the M-13 Build A catch-all no traceback is recorded (`logger.exception` appears only in that handler); `login` swallows rehash failures silently |
+| **A04 Cryptographic Failures** | Credential and session exposure in transit and at rest; legacy weaker stored password hashes; long-lived bearer tokens | `hash_password` scrypt with `SCRYPT_N` 2^17/r 8/p 1, 16-byte salt, 32-byte digest, explicit `SCRYPT_MAXMEM`; `verify_password` constant-time compare using stored parameters; `_parse_stored_hash` rejects malformed rows; `_password_hash_needs_rehash` upgrades without downgrading; opaque tokens with only `hash_token` digests stored | **Partial** | `app/auth.py`; `database.py` users/sessions; `tests/test_auth.py::test_new_hashes_use_hardened_parameters`, `::test_legacy_hash_still_verifies`, `::test_login_does_not_downgrade_stronger_hash`, `::test_login_stores_only_token_hash` | Plain HTTP puts bearer tokens on the wire; SQLite is unencrypted; token lookup is an unsalted SHA-256 (acceptable for 256-bit random values but unrotated) |
+| **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | User-influenced SQL values use bound parameters (`?`, translated to `%s` by `app.sql.execute`); remaining f-string SQL interpolates internal table/column identifiers in `database._seed_counter` and the operator-only `app.data_migration` tooling, never request input; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads and OCR page images use per-request `tempfile.TemporaryDirectory()` directories; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`; `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); the `_seed_counter` and data-migration f-string identifier interpolation is limited to internal schema/table constants and must not be extended to request data; Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
+| **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles, weak input validation | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; blank/invisible-only text rejected by `_has_meaningful_text` (N-4) | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`, `app/models.py:_has_meaningful_text`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py`, `tests/test_blank_text_validation.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
+| **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA; the bootstrap policy checks length only — no composition, breach-list or rotation rule |
+| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the application's head revision (`0003_assignee_identity`), but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
+| **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON; authenticated actors are identified by ID only, while failed/rate-limited logins include the submitted username as bounded metadata; secrets and raw request targets are excluded; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both audited AI `503` paths (`ai.prd.unavailable`, `ai.assistant.unavailable`), unexpected PRD fall-back failures via `ai.prd.unexpected_failure` since M-13 Build B, every unhandled request failure via `request.unhandled_error` since M-13 Build A, and every successful card creation, update (with `status_changed`/`from_status`/`to_status` marking real moves) and comment creation via `card.created`, `card.updated` and `comment.created` since M-13 Build C | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`, `app/cards/router.py:create_card`, `update_card`, `app/main.py:create_comment`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_untrusted_username_is_sanitized_and_bounded`, `::test_login_rate_limit_is_audited`, `::test_card_creation_is_audited_once`, `::test_card_status_transition_is_audited_within_one_event`, `::test_comment_creation_is_audited_once_without_text`, `::test_card_mutations_are_audited_once_as_deployed`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_prd_preview_error_sanitization.py::test_unexpected_breakdown_failure_is_audited_exactly_once`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; AI `429` quota rejections and the failed card-update/comment paths (`404`/`409`/`422`) are unaudited; outside the M-13 Build A catch-all and the M-13 Build B unexpected-PRD fall-back no traceback is recorded (`logger.exception` appears only in those two places); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event; since M-13 Build B the three `preview_prd` `detail=str(error)` handlers return only an allow-listed explicitly specified message (`PRD_VALIDATION_DETAILS`), a limit message rebuilt from the two fixed templates, or a safe fallback (`PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL`, `PRD_PROCESSING_ERROR_DETAIL`), an unexpected fall-back logging one traceback and exactly one type-name-only `ai.prd.unexpected_failure` event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py`, `tests/test_prd_preview_error_sanitization.py` | Still open: `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
 **Mapping changes from the previous revision.** The old table used 2021-era
@@ -678,7 +682,7 @@ separate ADR file).
 | AD-04 | Persisted ID counters with atomic in-transaction allocation, no reuse | Stable IDs across restarts, deletes and concurrent writers; cache mirrors remain per-process |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
 | AD-06 | stdlib `scrypt` instead of a password-hashing library | No extra dependency; parameters maintained by hand |
-| AD-07 | Coarse RBAC (`admin`/`member`, plus an `agent` account role added in December 2026 whose approval/completion moves are denied server-side — see §18), shared board | Simple model; no per-card ownership; the agent gate covers `spec → ready` and `review → done` only — field-edit scope needs the Batch B identity decisions |
+| AD-07 | Coarse RBAC (`admin`/`member`, plus an `agent` account role added in December 2026 whose approval/completion moves are denied server-side — see §18), shared board | Simple model; no per-card ownership; the agent gate covers `spec → ready` and `review → done` only — field-edit and assignment scope remains an open instructor decision (§18–§19) |
 | AD-08 | Per-user fixed-window quotas in SQLite | Survives restarts; not distributed |
 | AD-09 | Structured `cards.security` logger, safe metadata only | Auditable auth events; no shipping/alerting |
 | AD-10 | AI output restricted to validated proposals requiring confirmation | Model cannot mutate state directly |
@@ -766,7 +770,7 @@ sanitized 500.
   offline DDL only, a read-only PostgreSQL startup preflight
   (`database.preflight_postgres`) that refuses to boot against a database
   without the baseline tables or the application's head revision
-  (`0002_agent_role`), concurrency
+  (`0003_assignee_identity`), concurrency
   safeguards (atomic counter allocation,
   quota/login UPSERTs, SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory-lock and
   composite-key branches), and the
@@ -993,23 +997,26 @@ sanitized 500.
   `ready → in_progress` and `in_progress → review` remain agent-permitted
   (the doing-work moves). Human roles keep the full N7-2 surface; Batch D
   imposes no independent-approval rule on humans.
-- **Remaining limits (after Batch B, still open).** Agents still have
-  the member-level surface on everything else — field edits, assignment
+- **Remaining limits (after Batches B, C and E1–E4, still open).** Agents still
+  have the member-level surface on everything else — field edits, assignment
   of any card (by name or by `assignee_id` since §19), comments,
   assistant, PRD preview — because the agent-touches-only-its-own-cards
-  policy and the board UI role handling are unresolved later batches.
-  **Safety gate stands: no real agent accounts provisioned and no agent
-  credentials issued outside isolated tests until the identity bundle
-  ships and the instructor reviews it.**
+  policy remains an open instructor decision. The board UI role handling,
+  My Cards toggle, identity-assignment controls and agent-aware Next Stage
+  visibility are delivered in Batches E1–E4 (§21), pending a browser
+  acceptance pass. **Safety gate stands: no real agent accounts provisioned
+  and no agent credentials issued outside isolated tests until the identity
+  bundle is reviewed and a browser acceptance pass is recorded.**
 - **Compatibility.** The revision is additive and rewrites no rows: user
   IDs, usernames, scrypt hashes, roles, sessions, tokens, cards, comments
   and legacy free-text assignees survive `upgrade → downgrade → upgrade`
   (pinned by `tests/test_agent_role.py`). A SQLite database created before
   Batch A keeps the two-role CHECK until an operator runs the reviewed
-  `0002_agent_role` upgrade; startup never migrates. The downgrade fails
+  `0002_agent_role` upgrade (and, for card reads, the `0003_assignee_identity`
+  upgrade); startup never migrates. The downgrade fails
   while any `agent` row exists, which is the intended fail-closed
-  behavior. A PostgreSQL target must be prepared through head
-  `0002_agent_role` (offline SQL) before this build will boot or accept a
+  behavior. A PostgreSQL target must be prepared through the current head
+  `0003_assignee_identity` (offline SQL) before this build will boot or accept a
   data migration against it; no production cutover is implied.
 - **Evidence.** `tests/test_agent_role.py` and
   `tests/test_agent_authorization.py` were each written failing-first and
@@ -1064,9 +1071,12 @@ sanitized 500.
 - **Unresolved decisions (not invented here).** Whether an agent may edit
   or move only cards assigned to it; whether a human assignee or the
   admin must confirm moving `in_progress → review`; `/users` visibility and
-  the frontend role-aware assignment picker (Batch E). The `?assignee=`
-  filter and `/auth/me` were delivered in Batch C (§20). These remaining
-  items stay instructor decisions per the December report's open questions.
+  a username-based assignment picker (the E3 controls accept a typed account
+  ID or the verified "Assign to me" identity; a directory-backed picker stays
+  unbuilt). The `?assignee=` filter and `/auth/me` were delivered in Batch C
+  (§20); frontend identity assignment controls were delivered in E3 (§21).
+  These remaining items stay instructor decisions per the December report's
+  open questions.
 
 ---
 
@@ -1103,7 +1113,8 @@ sanitized 500.
   re-pinned by `tests/test_my_cards.py` and stay green.
 - **What was deliberately NOT done here.** No database change or Alembic
   revision, no `GET /users`, no frontend "My Cards" toggle or role-aware
-  assignment picker, no agent ownership/assignment-scoping rule, and no new
+  assignment picker (delivered later in Batches E1–E4, §21), no agent
+  ownership/assignment-scoping rule, and no new
   status or human approval change. PostgreSQL compatibility is proven only
   through the dialect-neutral `?`-placeholder translation (pinned without a
   live server); the filtered read reaches PostgreSQL through
@@ -1111,7 +1122,7 @@ sanitized 500.
 
 ---
 
-## 21. Frontend identity integration (Batches E1–E3)
+## 21. Frontend identity integration (Batches E1–E4)
 
 - **Scope.** E1–E4 change only the vanilla-JS board UI: E1 represents the
   three backend roles and derives identity from the server; E2 adds the My
@@ -1130,7 +1141,7 @@ sanitized 500.
   `CardsUi` global) and is `require`-able from Node so the built-in test
   runner (`node --test scripts/frontend-logic.test.mjs`) covers it with no
   bundler, `package.json`, framework, or new dependency. The suite was
-  written failing-first (module absent) and then made green (15 pass).
+  written failing-first (module absent) and then made green (56 pass).
 - **Role model.** `CardsUi.VALID_ROLES` mirrors the backend
   `users.role` CHECK (`admin`, `member`, `agent`); the old UI hard-rejected
   `agent`, so an agent could not restore a session. Enforcement of the
