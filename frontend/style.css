@@ -411,6 +411,31 @@ main {
   color: #64748b;
 }
 
+/* B1.3: advisory duplicate hint shown under a draft card. */
+.prd-duplicate-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #f59e0b;
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.9rem;
+}
+
+.prd-duplicate-heading {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.prd-duplicate-matches {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.prd-duplicate-score {
+  white-space: nowrap;
+}
+
 #prd-ambiguities {
   line-height: 1.8;
 }

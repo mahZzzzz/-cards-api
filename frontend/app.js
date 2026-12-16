@@ -988,6 +988,52 @@ prdForm.addEventListener("submit", async (event) => {
       source.textContent = `Source: ${card.prd_section}`;
 
       element.append(selectLabel, title, goal, source);
+
+      // Advisory duplicate hint: API text is rendered with textContent only
+      // (never innerHTML). It never changes the checkbox state or the
+      // add-to-board flow, and missing/empty matches render nothing.
+      const duplicateView = CardsUi.duplicateMatchesView(
+        card.duplicate_matches
+      );
+
+      if (duplicateView) {
+        const notice = document.createElement("aside");
+        notice.className = "prd-duplicate-notice";
+        notice.setAttribute("role", "note");
+
+        const heading = document.createElement("strong");
+        heading.className = "prd-duplicate-heading";
+        heading.dir = "auto";
+        heading.textContent = duplicateView.message;
+
+        const matchList = document.createElement("ul");
+        matchList.className = "prd-duplicate-matches";
+
+        for (const match of duplicateView.matches) {
+          const item = document.createElement("li");
+          item.dir = "auto";
+
+          const matchTitle = document.createElement("span");
+          matchTitle.className = "prd-duplicate-title";
+          matchTitle.dir = "auto";
+          matchTitle.textContent = match.title;
+
+          item.appendChild(matchTitle);
+
+          if (match.score !== null) {
+            const score = document.createElement("span");
+            score.className = "prd-duplicate-score";
+            score.textContent = ` — similarity ${match.score}`;
+            item.appendChild(score);
+          }
+
+          matchList.appendChild(item);
+        }
+
+        notice.append(heading, matchList);
+        element.append(notice);
+      }
+
       prdDraftList.appendChild(element);
     }
 

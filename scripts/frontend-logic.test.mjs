@@ -663,3 +663,98 @@ test("save plan messages are markup-free", () => {
         }
     }
 });
+
+// ---------------------------------------------------------------------------
+// B1.3: PRD preview duplicate hints. The backend flag is advisory only; the
+// helper produces plain-text rows for textContent rendering and never decides
+// selection or adding.
+// ---------------------------------------------------------------------------
+
+test("duplicate matches produce a review notice with title and score", () => {
+    const view = CardsUi.duplicateMatchesView([
+        {
+            id: 7,
+            title: "Existing login screen",
+            similarity: 0.87,
+        },
+    ]);
+
+    assert.equal(
+        view.message,
+        "Possible duplicate — review before adding",
+    );
+    assert.deepEqual(view.matches, [
+        { title: "Existing login screen", score: "0.87" },
+    ]);
+});
+
+test("duplicate scores are formatted to two decimals and keep order", () => {
+    const view = CardsUi.duplicateMatchesView([
+        { id: 1, title: "First card", similarity: 0.9 },
+        { id: 2, title: "Second card", similarity: 1 },
+    ]);
+
+    assert.deepEqual(view.matches, [
+        { title: "First card", score: "0.90" },
+        { title: "Second card", score: "1.00" },
+    ]);
+});
+
+test("duplicate Persian titles pass through verbatim", () => {
+    const view = CardsUi.duplicateMatchesView([
+        {
+            id: 2102,
+            title: "پیاده‌سازی کامنت برای کارت‌ها",
+            similarity: 0.89,
+        },
+    ]);
+
+    assert.equal(view.matches[0].title, "پیاده‌سازی کامنت برای کارت‌ها");
+    assert.equal(view.matches[0].score, "0.89");
+});
+
+test("empty or missing duplicate matches render nothing", () => {
+    for (const value of [undefined, null, [], "matches", {}, 0]) {
+        assert.equal(
+            CardsUi.duplicateMatchesView(value),
+            null,
+            `must hide for ${JSON.stringify(value)}`,
+        );
+    }
+});
+
+test("unusable entries are skipped and an invalid score is omitted", () => {
+    const view = CardsUi.duplicateMatchesView([
+        null,
+        "not-an-object",
+        { id: 1, similarity: 0.9 },
+        { id: 2, title: "   ", similarity: 0.9 },
+        { id: 3, title: "Kept card", similarity: "0.87" },
+    ]);
+
+    assert.deepEqual(view.matches, [
+        { title: "Kept card", score: null },
+    ]);
+});
+
+test("duplicate notice strings are plain text, never markup", () => {
+    const hostile = "<img src=x onerror=alert(1)>";
+    const view = CardsUi.duplicateMatchesView([
+        { id: 1, title: hostile, similarity: 0.91 },
+    ]);
+
+    assert.equal(view.matches[0].title, hostile);
+    assert.ok(!view.message.includes("<"));
+    assert.ok(!view.message.includes(">"));
+});
+
+test("duplicateMatchesView does not mutate its input", () => {
+    const matches = [
+        { id: 1, title: "  Existing card  ", similarity: 0.87 },
+    ];
+    const snapshot = JSON.stringify(matches);
+
+    CardsUi.duplicateMatchesView(matches);
+
+    assert.equal(JSON.stringify(matches), snapshot);
+});

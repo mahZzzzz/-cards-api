@@ -345,10 +345,12 @@ def test_prd_preview_duplicate_flag_follows_the_committed_board(
     )
 
     def fake_similar_cards(text, existing_cards, threshold=0.50):
+        # B1.2: the draft query is "<title>\n<goal>"; match on its title line.
+        draft_title = text.split("\n", 1)[0]
         return [
             {"id": card["id"], "title": card["title"], "similarity": 1.0}
             for card in existing_cards
-            if card["title"] == text
+            if card["title"] == draft_title
         ]
 
     monkeypatch.setattr(prd_service, "similar_cards", fake_similar_cards)

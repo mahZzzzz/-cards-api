@@ -1167,8 +1167,8 @@ sanitized 500.
   it stays consistent with the A05/XSS convention; nothing new is leaked
   because the detail is already a sanitized API response field.
 - **Cache versioning.** `frontend/index.html` loads `ui-logic.js` before
-  `app.js`; the version queries now stand at `style.css?v=2`,
-  `ui-logic.js?v=4`, `app.js?v=7` after E4.
+  `app.js`; the version queries now stand at `style.css?v=3`,
+  `ui-logic.js?v=5`, `app.js?v=8` after B1.3.
 - **Not verified here.** No browser-level execution was run (the December
   review notes the project has zero frontend/e2e tests); E1–E4 correctness
   is established through the Node-tested pure helpers (56 tests) plus
@@ -1240,3 +1240,16 @@ sanitized 500.
   tested never to mention assignment or card ownership, which remains an
   unresolved instructor decision. Versions bumped
   (`ui-logic.js?v=4`, `app.js?v=7`).
+- **B1.3 (PRD duplicate hints in preview).** The PRD preview draft cards now
+  render the API's advisory `duplicate_matches` as a warning notice
+  ("Possible duplicate — review before adding") listing each matched card
+  title and similarity score (two decimals, e.g. `0.87`). The pure helper
+  `CardsUi.duplicateMatchesView` in `frontend/ui-logic.js` (Node-tested in
+  `scripts/frontend-logic.test.mjs`) turns missing/empty/malformed input into
+  `null` so nothing is rendered, strips unusable entries, omits a non-finite
+  score, and returns only plain strings. `app.js` builds the notice elements
+  with `textContent` and `dir="auto"` (never `innerHTML`), preserving Persian
+  and English titles. The notice is informational only: drafts are still
+  selectable, "Select All", the add confirmation and add-to-board flow are
+  unchanged, and no card is auto-unchecked, rejected, or skipped. Versions
+  bumped (`ui-logic.js?v=5`, `app.js?v=8`, `style.css?v=3`).
