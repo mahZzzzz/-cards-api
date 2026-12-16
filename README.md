@@ -99,8 +99,9 @@ whether a request arrived over HTTPS.
 ## Authentication and onboarding
 
 The API uses server-side users with roles and opaque bearer tokens. Human
-roles are `admin` and `member`; an `agent` account role exists as an
-incomplete foundation (see "Creating members and agents" below).
+roles are `admin` and `member`; an `agent` account role exists for coding
+agents and is denied the `spec → ready` approval and the `review → done`
+completion (see "Creating members and agents" below).
 
 ### Bootstrap admin
 
@@ -149,14 +150,19 @@ and revokes the one presented; a missing, invalid, or expired token returns
 
 ### Creating members and agents (operator only)
 
-> **Agent accounts are not ready for real use.** The `agent` role was added in
-> December 2026 (Batch A) only as the identity foundation for the instructor's
-> week-5 requirement ("an agent token cannot move a card to Done"). Agent
-> card-transition restrictions are **not implemented yet**: today an `agent`
-> token authenticates and inherits the ordinary member-level card permissions.
-> **Do not provision real agent accounts or issue agent credentials outside
-> isolated tests until the enforcement batch ships.** The steps below describe
-> the mechanism, not an approved workflow.
+> **Agent enforcement is partial by design; still do not provision real
+> agent accounts.** The 9 December review's core rule — an agent token must
+> not approve a spec (`spec → ready`) or move a card to Done
+> (`review → done`) — is now enforced server-side on `PATCH /cards/{id}`
+> (Batch D: the attempt returns `403`, writes nothing, and is audited as
+> one `authz.denied` event; the Board Assistant confirmation path uses the
+> same route and cannot bypass it). **Remaining limits until the later
+> batches:** agents still hold the ordinary member-level surface on every
+> card (field edits, assignment, comments, assistant, PRD), because
+> identity-linked assignment (`assignee_id`) and the board UI's role
+> handling ship in Batches B/E. The enforcement foundation is complete but
+> the identity bundle is not, so real agent credentials must stay unissued
+> outside isolated tests until the full bundle is reviewed.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
@@ -188,7 +194,12 @@ access can replace a stored hash with
 
 Members may create, read, update, move, assign, and comment on any card. Only
 admins may delete a card; a member's or an agent's delete attempt returns
-`403`. Agents are not granted admin rights.
+`403`. Agents are not granted admin rights. An `agent` may move a card
+`ready → in_progress` and `in_progress → review` (the doing-work steps) but
+receives `403` and changes nothing when it attempts `spec → ready` or
+`review → done`. No approval restriction is imposed on human roles: whether
+the person who moved a card may also approve it is an open instructor
+decision.
 
 New SQLite databases bootstrap the three-role constraint automatically.
 Databases created before the agent-role change keep the old two-role
@@ -227,7 +238,8 @@ bearer token.
 - 204: Deleted or logged out; no content
 - 400: Uploaded file is not a PDF or is not a valid PDF
 - 401: Missing, invalid, or expired bearer token
-- 403: Authenticated user lacks the required role (card deletion requires `admin`)
+- 403: Authenticated user lacks the required role (card deletion requires
+  `admin`; an `agent` attempting `spec → ready` or `review → done` is denied)
 - 404: Card not found
 - 409: Illegal status transition
 - 413: Upload exceeds the size, page, or extracted-text limit

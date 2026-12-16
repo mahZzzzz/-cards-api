@@ -104,6 +104,9 @@ def test_cards_openapi_contract():
     assert patch_responses["200"]["content"]["application/json"][
         "schema"
     ] == card_ref
+    assert patch_responses["403"]["description"] == (
+        "Agents cannot approve specs or move cards to done"
+    )
     assert patch_responses["404"]["description"] == "Card not found"
     assert (
         patch_responses["409"]["description"]

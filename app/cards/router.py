@@ -22,6 +22,11 @@ from app.security_logging import log_security_event
 
 router = APIRouter()
 
+# Batch D: the stable 403 body for an agent approval/completion attempt.
+# Status enum values and IDs are the only card facts the denial audit may
+# carry; titles, descriptions and assignees never reach the log.
+AGENT_FORBIDDEN_DETAIL = "Agents cannot approve specs or move cards to done"
+
 
 @router.post(
     "/cards",
@@ -124,6 +129,7 @@ def delete_card(
     "/cards/{card_id}",
     response_model=CardRead,
     responses={
+        403: {"description": "Agents cannot approve specs or move cards to done"},
         404: {"description": "Card not found"},
         409: {"description": "Illegal card status transition"},
         422: {"description": "Invalid request data"}
@@ -142,7 +148,9 @@ def update_card(
     # writes the card, so an independent connection's commit can never make
     # the audited ``from_status``/``status_changed`` describe a transition
     # that did not happen here. The transaction stays the sole authority on
-    # the write; error paths (404/409/422) raise before any event.
+    # the write; error paths (404/409/422) raise before any success event,
+    # and the Batch D 403 denial emits exactly one authz.denied event
+    # instead (never a card.updated).
     previous_values: dict = {}
 
     try:
@@ -150,6 +158,7 @@ def update_card(
             card_id,
             update,
             previous_values=previous_values,
+            actor=user,
         )
     except card_service.CardNotFound:
         raise HTTPException(
@@ -170,6 +179,29 @@ def update_card(
         raise HTTPException(
             status_code=409,
             detail="Illegal card status transition"
+        ) from None
+    except card_service.ForbiddenTransition as error:
+        # Batch D: a workflow-legal move denied by the actor's role. The
+        # service checked inside the update transaction, so nothing was
+        # written; no card.updated event follows this denial. One
+        # authz.denied event records actor ID, card ID and the two enum
+        # values only, matching the require_admin denial convention and
+        # the M-13 sanitization rules.
+        log_security_event(
+            "authz.denied",
+            outcome="failure",
+            request=request,
+            actor=user,
+            status=403,
+            level=logging.WARNING,
+            reason="agent_forbidden_transition",
+            card_id=card_id,
+            from_status=error.from_status.value,
+            to_status=error.to_status.value,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=AGENT_FORBIDDEN_DETAIL,
         ) from None
 
     # One ``card.updated`` event covers an edit and a move alike, so a

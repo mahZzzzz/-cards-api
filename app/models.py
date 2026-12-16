@@ -21,6 +21,20 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+# Batch D (agent authorization): workflow-legal transitions that the
+# `agent` account role must never perform. The internship plan requires
+# "A human approves the spec" (spec -> ready) and "the agent that builds a
+# card never validates it" (review -> done); the 9 December review names
+# the check "an agent token cannot move a card to Done". Human roles are
+# unaffected; enforcement happens at the single card-update transaction in
+# app/cards/service.py, so every route that changes status (direct PATCH
+# and the assistant confirmation alike) passes through this gate.
+AGENT_FORBIDDEN_TRANSITIONS = frozenset({
+    (CardStatus.SPEC, CardStatus.READY),
+    (CardStatus.REVIEW, CardStatus.DONE),
+})
+
+
 # Characters that Unicode classes as a letter or a symbol, yet render as
 # nothing: the Hangul fillers are default-ignorable code points and the empty
 # Braille cell is a blank glyph. A category-only test accepts them, so a title

@@ -16,6 +16,7 @@ Retiring the mirror is an open cleanup (architecture.md §5).
 from app import state
 from app.cards import repository
 from app.models import (
+    AGENT_FORBIDDEN_TRANSITIONS,
     ALLOWED_TRANSITIONS,
     CardCreate,
     CardRead,
@@ -24,12 +25,30 @@ from app.models import (
 )
 
 
+# The account role restricted by the Batch D approval gates. The role value
+# matches the users.role CHECK constraint widened by migration 0002.
+AGENT_ROLE = "agent"
+
+
 class CardNotFound(Exception):
     """The requested card does not exist."""
 
 
 class IllegalTransition(Exception):
     """The requested status change is not allowed by the workflow."""
+
+
+class ForbiddenTransition(Exception):
+    """The transition is legal for humans but denied for the actor's role.
+
+    Carries the committed statuses so the router can audit the denial with
+    enum values only (never card content).
+    """
+
+    def __init__(self, from_status: CardStatus, to_status: CardStatus):
+        super().__init__(f"{from_status.value} -> {to_status.value}")
+        self.from_status = from_status
+        self.to_status = to_status
 
 
 class NullFieldError(Exception):
@@ -103,7 +122,9 @@ def get_card(card_id: int) -> CardRead:
     return CardRead.model_validate(row)
 
 
-def _validated_update(row: dict, changes: dict) -> dict:
+def _validated_update(
+    row: dict, changes: dict, actor: dict | None = None
+) -> dict:
     """Validate a partial update against the persisted row, then build the next.
 
     The same null-field and workflow rules the cache-based path enforced are now
@@ -113,6 +134,16 @@ def _validated_update(row: dict, changes: dict) -> dict:
     ``IllegalTransition``. The router maps both errors to the existing 422/409
     responses. Returning the values in ``json`` mode keeps the persisted shape
     identical to the previous UPSERT.
+
+    Batch D adds the agent role gate after the legality check, so a skipped or
+    backward move stays 409 for every role and only a workflow-legal approval
+    (``spec -> ready``) or completion (``review -> done``) attempted by an
+    ``agent`` raises ``ForbiddenTransition`` (403). Because this runs inside the
+    repository's locked transaction, a denial rolls the whole UPDATE back: no
+    field of the card changes, and the decision uses the same committed status
+    a concurrent worker would see. ``actor`` is the authenticated user dict;
+    ``None`` (internal legacy wrapper callers only) skips the role gate — every
+    HTTP route passes the actor.
     """
 
     current_card = CardRead.model_validate(row)
@@ -128,6 +159,14 @@ def _validated_update(row: dict, changes: dict) -> dict:
 
             if new_status not in allowed:
                 raise IllegalTransition(new_status)
+
+            if (
+                actor is not None
+                and actor.get("role") == AGENT_ROLE
+                and (current_card.status, new_status)
+                in AGENT_FORBIDDEN_TRANSITIONS
+            ):
+                raise ForbiddenTransition(current_card.status, new_status)
 
     if "title" in changes and changes["title"] is None:
         raise NullFieldError("title")
@@ -146,6 +185,7 @@ def update_card(
     update: CardUpdate,
     *,
     previous_values: dict | None = None,
+    actor: dict | None = None,
 ) -> CardRead:
     """Apply a partial update to the persisted card, not the process cache.
 
@@ -175,7 +215,7 @@ def update_card(
         if previous_values is not None:
             previous_values.update(row)
 
-        return _validated_update(row, changes)
+        return _validated_update(row, changes, actor)
 
     with state.lock:
         persisted = repository.update_card(card_id, _capture_and_validate)

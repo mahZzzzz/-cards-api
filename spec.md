@@ -39,6 +39,8 @@ Forbidden transitions:
 
 An illegal transition returns HTTP `409` with `{"detail": "Illegal card status transition"}`. Submitting the card's current status is accepted and leaves the status unchanged.
 
+Role gate (Batch D): the `agent` account role is denied two otherwise-legal transitions — `spec → ready` (approving a spec) and `review → done` (completing a card). A no-op (re-sending the card's current status) is not a move and stays accepted for every role. An agent attempt returns HTTP `403` with `{"detail": "Agents cannot approve specs or move cards to done"}`, changes no stored field (the denial happens inside the update transaction, which rolls back), and emits one `authz.denied` audit event; no `card.updated` success event follows. The gate applies to every route that changes status, including the Board Assistant confirmation path, which calls this same endpoint. Human roles are unchanged: members and admins can perform every allowed transition; no independent-approval rule is imposed on humans (open instructor decision).
+
 Backward moves, including `review` → `in_progress`, remain forbidden; no rework path is approved (N-7 decision 3).
 
 ## API Endpoints
@@ -50,7 +52,7 @@ Backward moves, including `review` → `in_progress`, remain forbidden; no rewor
 | GET | `/cards` | Lists all cards. |
 | POST | `/cards` | Creates a card; returns `201`; status is always `spec`. |
 | GET | `/cards/{card_id}` | Returns one card; `404` if missing. |
-| PATCH | `/cards/{card_id}` | Updates any supplied card fields; omitted fields stay unchanged; `404` if missing. |
+| PATCH | `/cards/{card_id}` | Updates any supplied card fields; omitted fields stay unchanged; `404` if missing; `403` when an `agent` attempts a denied approval/completion move (status changes roll back entirely). |
 | DELETE | `/cards/{card_id}` | Deletes the card and its comments (admin only); returns `204`; `404` if missing. |
 | POST | `/cards/{card_id}/comments` | Adds a comment; returns `201`; `404` if the card is missing. |
 | GET | `/cards/{card_id}/comments` | Lists the card's comments; `404` if the card is missing. |
@@ -67,8 +69,8 @@ The assistant's **answers are read-only**. It may additionally return a proposed
 
 - Users are stored server-side; passwords are salted and hashed with scrypt.
 - Login returns an opaque bearer token. Only the token's hash is stored, and tokens expire after 8 hours.
-- Two human roles exist: `admin` and `member`. A third account role, `agent`, was introduced in December 2026 (Batch A) as the identity foundation for future coding-agent accounts; it is deliberately an incomplete foundation (see below).
-- Agent accounts authenticate through the same `/auth/login` route as humans. Until the follow-up batch implements agent-specific transition restrictions, an `agent` token behaves like an ordinary signed-in `member` token and holds no admin rights. **No real agent accounts should be provisioned until those restrictions ship.**
+- Two human roles exist: `admin` and `member`. A third account role, `agent`, was introduced in December 2026 as the identity foundation for coding-agent accounts (Batch A) and given its core transition restrictions (Batch D).
+- Agent accounts authenticate through the same `/auth/login` route as humans and hold no admin rights. An `agent` token is denied `spec → ready` and `review → done` with `403`; every other authenticated surface (card field edits, other legal moves, assignment, comments, assistant, PRD preview) is still member-level — identity-linked assignment and board-UI role handling arrive in later batches, and until that bundle is reviewed, real agent accounts must not be provisioned.
 - The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing, and a bootstrap password shorter than 15 characters is rejected.
 - All card, comment, assistant, and PRD operations require a signed-in user.
 - `member` may list and read cards, create cards, update card fields including status and assignee, add and list comments, use the assistant, and use PRD preview.
@@ -100,7 +102,7 @@ Comment `author` sent in a request body is ignored. The stored author is always 
 ### Other errors
 
 - `401` — not authenticated, or the bearer token is invalid or expired.
-- `403` — the authenticated user lacks the required role (card deletion requires `admin`).
+- `403` — the authenticated user lacks the required role (card deletion requires `admin`; an `agent` attempting `spec → ready` or `review → done` is denied).
 - `404` — card not found, including comment operations on a missing card.
 - `400` — PRD upload is not a PDF or is not a valid PDF.
 - `413` — PRD upload exceeds 10 MB, or exceeds the page limit (50 pages, or 20 pages with OCR), or extracted text exceeds 50,000 characters.
@@ -153,7 +155,7 @@ This section describes how the running application behaves today. It is descript
 - Every card, comment, assistant, and PRD route requires a bearer token; otherwise `401`.
 - `member` can create cards, read all cards, update any card's title, description, status, or assignee, add and list comments on any card, use the assistant, and use PRD preview.
 - `admin` can do everything a member can, and is the only role allowed to delete a card. A member's delete attempt returns `403`.
-- `agent` is an account role added in December 2026 (Batch A) purely as the identity foundation for coding-agent cards. Today it authenticates like any signed-in user and inherits the ordinary member-level card permissions; it is not granted admin. **Agent-specific restrictions from the instructor's plan — an agent token must not move a card to `done`, and must not approve specs — are not enforced yet.** Until that enforcement batch ships, real agent accounts must not be provisioned or given credentials outside isolated tests; the operator seeding procedure below describes the mechanism but is gated by this policy.
+- `agent` is an account role added as the identity foundation (Batch A) with the two instructor-required transition denials now enforced server-side (Batch D): `spec → ready` and `review → done` return `403` with `"Agents cannot approve specs or move cards to done"`, write nothing, and audit as one `authz.denied` event with no success `card.updated` event. The check runs inside the single card-update transaction, so a mixed PATCH (status plus other fields) is denied atomically, and a concurrent status change cannot slip a forbidden move past it. The Board Assistant confirmation path reuses the same PATCH route and inherits the gate; `/assistant/chat` itself writes nothing. Remaining limits until later batches: agents keep the member-level surface on all other card operations (no `assignee_id`, no ownership/reassignment policy yet — deferred to Batch B with the instructor), and DELETE stays admin-only. Real agent accounts must not be provisioned until the identity bundle ships.
 - No endpoint creates users. The first admin comes from bootstrap environment variables; additional members (and, once restricted enforcement ships, agent accounts) currently require direct database seeding.
 - The frontend hides the delete control for non-admins and repeats the admin check before issuing a delete.
 
@@ -170,8 +172,9 @@ This section describes how the running application behaves today. It is descript
 
 - Only `spec → ready → in_progress → review → done` is accepted, one stage at a time.
 - `review` may only move to `done`; `done` is terminal.
-- Backward, skipped, and post-`done` moves return `409` with `"Illegal card status transition"`.
-- The assistant validates move proposals against the same transition map.
+- Backward, skipped, and post-`done` moves return `409` with `"Illegal card status transition"` for every role, including agents (409 precedence is unchanged).
+- The Batch D role gate applies after legality: an agent performing a legal `spec → ready` or `review → done` gets `403`; a human performing the same move gets the existing `200`.
+- The assistant validates move proposals against the same transition map; role denial happens when the confirmed proposal reaches `PATCH`.
 
 ### Comment authorship
 
@@ -209,7 +212,7 @@ This section describes how the running application behaves today. It is descript
 
 ### HTTP status codes
 
-`200`, `201`, and `204` for success; `400` for a non-PDF or invalid PDF; `401` for missing or invalid authentication; `403` for insufficient role; `404` for a missing card; `409` for an illegal transition; `413` for oversized uploads or too many pages; `422` for invalid data; `429` for login lockout or exhausted AI quota; `503` for an unavailable assistant or OCR service.
+`200`, `201`, and `204` for success; `400` for a non-PDF or invalid PDF; `401` for missing or invalid authentication; `403` for insufficient role (admin-only card deletion; `spec → ready` and `review → done` denial for agents); `404` for a missing card; `409` for an illegal transition; `413` for oversized uploads or too many pages; `422` for invalid data; `429` for login lockout or exhausted AI quota; `503` for an unavailable assistant or OCR service.
 
 ## Confirmed Product Decisions (N-7)
 
@@ -222,7 +225,7 @@ These six policies were reviewed against the implementation and confirmed as the
 5. **PRD preview and draft approval.** `/prd/preview` returns draft cards and saves nothing. The frontend lists each draft with a checkbox; the user selects drafts and confirms "Add selected", which sends one `POST /cards` per selected draft as an unassigned `spec` card. There is no editing of drafts before creation. The created description is assembled from the draft's goal, acceptance criteria, dependencies, and source section, then truncated to the 1000-character description limit. After creation, changes use `PATCH /cards/{card_id}` for title, description, status, or assignee, with the usual validation and transition rules.
 6. **Assistant write proposals.** `/assistant/chat` answers are read-only and never write to the database. The assistant may return at most one unsaved `create_card`, `move_card`, or `add_comment` proposal, validated server-side. The proposal is applied only after the user clicks Confirm in the frontend; Confirm calls the normal card or comment endpoint, so authentication, authorization, validation, and transition checks still apply. Cancel discards the proposal, and only one proposal may be pending at a time. Automatic or assistant-initiated writes are not approved.
 
-**Post-N7 change (December 2026, agent-role foundation).** The `agent` account role added by Batch A implements the instructor's week-5 next step from the 9 December review ("Add agent accounts (a role that cannot approve or move to `done`) ..."). It does not change decisions 1–6 for human roles. The role currently exists only as a credential and identity foundation; the "cannot approve or move to `done`" rule is not yet enforced, the assignment column remains free text (decision 1 stands until a later batch), and no registration or user-management endpoint was added (decision 4 stands). Until enforcement ships, real agent accounts must not be provisioned.
+**Post-N7 change (December 2026, agent identity batches).** The `agent` account role implements the instructor's week-5 next step from the 9 December review ("Add agent accounts (a role that cannot approve or move to `done`) ..."). Batch A added the role and its schema/validation layers; Batch D enforces the "cannot approve or move to `done`" rule server-side (`403` on `spec → ready` and `review → done` for agents, audited, transactional). Neither batch changes decisions 1–6 for human roles: the assignment column remains free text (decision 1 stands until a later batch), no human independent-approval rule was added (the report's open questions remain open), and no registration or user-management endpoint exists (decision 4 stands). Real agent accounts must not be provisioned until the identity bundle (Batches B/C/E) is complete.
 
 ## Acceptance Criteria
 
@@ -241,4 +244,5 @@ These six policies were reviewed against the implementation and confirmed as the
 - [ ] The assistant's answers are read-only; any proposed action is applied only after explicit user confirmation through the normal endpoints.
 - [ ] PRD preview saves no cards; only selected drafts are added, as `spec` cards, and later edits use `PATCH`.
 - [ ] Comment authorship is taken from the authenticated user and cannot be set by the request body.
-- [ ] (Batch A foundation) The role set is `admin`, `member`, and `agent` in the SQLite bootstrap DDL, the Alembic migration chain (head `0002_agent_role`), and the data-migration validator; unknown roles are rejected. An `agent` token authenticates but is rejected by `require_admin`, and human card permissions are unchanged. Agent card-transition restrictions are **not** part of this batch, and no real agent accounts may be provisioned until they ship.
+- [ ] (Batch A foundation) The role set is `admin`, `member`, and `agent` in the SQLite bootstrap DDL, the Alembic migration chain (head `0002_agent_role`), and the data-migration validator; unknown roles are rejected. An `agent` token authenticates but is rejected by `require_admin`, and human card permissions are unchanged. Agent card-transition restrictions were **not** part of that batch and are enforced by Batch D below.
+- [ ] (Batch D enforcement) An `agent` token moving a card `spec → ready` or `review → done` returns `403` with the fixed detail, whether the status arrives alone or mixed with other fields; no card field, status, or ID counter changes; one sanitized `authz.denied` event is logged and no `card.updated` success event is emitted. Illegal/skipped moves stay `409`, missing cards stay `404`, unauthenticated stays `401`, current-status no-ops stay `200`, agents keep `ready → in_progress` and `in_progress → review`, and admins/members can complete the full workflow. The Board Assistant confirmation path cannot bypass the gate.
