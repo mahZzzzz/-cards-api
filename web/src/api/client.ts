@@ -1,0 +1,183 @@
+import type { operations, paths, components } from './schema'
+
+export type ApiPaths = paths
+export type ApiSchemas = components['schemas']
+export type ApiOperationName = keyof operations
+export type ApiOperation<Name extends ApiOperationName> = operations[Name]
+
+export type ApiOperationQuery<Name extends ApiOperationName> =
+  operations[Name]['parameters']['query']
+
+export type ApiOperationRequestBody<Name extends ApiOperationName> =
+  operations[Name] extends {
+    requestBody: { content: { 'application/json': infer Body } }
+  }
+    ? Body
+    : never
+
+export type ApiOperationResponse<
+  Name extends ApiOperationName,
+  Status extends keyof operations[Name]['responses'],
+> = operations[Name]['responses'][Status] extends {
+  content: { 'application/json': infer Body }
+}
+  ? Body
+  : void
+
+export type ApiQueryValue = string | number | boolean | null | undefined
+
+export interface ApiClientOptions {
+  /** Base URL without a trailing slash. An empty string targets the same origin. */
+  baseUrl: string
+  /** Optional fetch implementation for tests or custom transports. */
+  fetchImpl?: typeof fetch
+  /**
+   * Optional bearer-token provider owned by the caller. The client never
+   * reads or writes localStorage and never handles login, logout or 401 flows.
+   */
+  getAccessToken?: () => string | null | undefined
+}
+
+export interface ApiRequestOptions {
+  method?: string
+  body?: unknown
+  query?: Record<string, ApiQueryValue>
+  headers?: Record<string, string>
+  signal?: AbortSignal
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly detail: unknown
+  readonly payload: unknown
+
+  constructor(status: number, payload: unknown) {
+    const detail =
+      typeof payload === 'object' && payload !== null && 'detail' in payload
+        ? (payload as { detail?: unknown }).detail
+        : undefined
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : `Request failed with status ${status}`
+
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+    this.payload = payload
+  }
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '')
+}
+
+function buildUrl(
+  baseUrl: string,
+  path: string,
+  query?: Record<string, ApiQueryValue>,
+): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  const url = `${baseUrl}${normalizedPath}`
+
+  if (!query) {
+    return url
+  }
+
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null) {
+      params.append(key, String(value))
+    }
+  }
+
+  const queryString = params.toString()
+  if (!queryString) {
+    return url
+  }
+
+  return `${url}${url.includes('?') ? '&' : '?'}${queryString}`
+}
+
+function isJsonBody(body: unknown): boolean {
+  if (body === undefined || body === null) {
+    return false
+  }
+
+  return !(
+    typeof body === 'string' ||
+    body instanceof FormData ||
+    body instanceof Blob ||
+    body instanceof URLSearchParams ||
+    body instanceof ArrayBuffer
+  )
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const target = name.toLowerCase()
+  return Object.keys(headers).some((key) => key.toLowerCase() === target)
+}
+
+export function createApiClient(options: ApiClientOptions) {
+  const baseUrl = normalizeBaseUrl(options.baseUrl)
+  const fetchImpl = options.fetchImpl ?? fetch
+
+  async function request<TResponse>(
+    path: string,
+    requestOptions: ApiRequestOptions = {},
+  ): Promise<TResponse> {
+    const headers: Record<string, string> = { ...requestOptions.headers }
+    const token = options.getAccessToken?.()
+
+    if (token && !hasHeader(headers, 'Authorization')) {
+      headers.Authorization = `Bearer ${token}`
+    }
+
+    let body: BodyInit | undefined
+    if (isJsonBody(requestOptions.body)) {
+      body = JSON.stringify(requestOptions.body)
+      if (!hasHeader(headers, 'Content-Type')) {
+        headers['Content-Type'] = 'application/json'
+      }
+    } else if (requestOptions.body !== undefined && requestOptions.body !== null) {
+      body = requestOptions.body as BodyInit
+    }
+
+    const response = await fetchImpl(
+      buildUrl(baseUrl, path, requestOptions.query),
+      {
+        method: requestOptions.method ?? 'GET',
+        headers,
+        body,
+        signal: requestOptions.signal,
+      },
+    )
+
+    const text = await response.text()
+    let payload: unknown = undefined
+
+    if (text.length > 0) {
+      const contentType = response.headers.get('content-type') ?? ''
+      if (contentType.toLowerCase().includes('json')) {
+        try {
+          payload = JSON.parse(text) as unknown
+        } catch {
+          payload = text
+        }
+      } else {
+        payload = text
+      }
+    }
+
+    if (!response.ok) {
+      throw new ApiError(response.status, payload)
+    }
+
+    return payload as TResponse
+  }
+
+  return { request }
+}
+
+export type ApiClient = ReturnType<typeof createApiClient>

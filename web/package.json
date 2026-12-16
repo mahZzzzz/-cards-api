@@ -1,0 +1,27 @@
+{
+  "name": "cards-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "openapi:export": "python scripts/export_openapi.py",
+    "openapi:types": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
+    "openapi:generate": "npm run openapi:export && npm run openapi:types"
+  },
+  "dependencies": {
+    "pinia": "4.1.1",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@vitejs/plugin-vue": "6.1.1",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vue-tsc": "3.4.2"
+  }
+}
