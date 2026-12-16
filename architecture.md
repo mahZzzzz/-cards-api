@@ -90,8 +90,8 @@ approved nor performed.
 | `assistant_service.py` | Read-only board tools, proposal construction, tool budget | tool loop and proposal paths |
 | `llm.py` | Groq/OpenAI clients, model fallback, structured completion, attempt logging | 16-36, 39-60 |
 | `embeddings.py`, `schemas.py` | Similarity search for PRD dedup; response schemas | — |
-| `frontend/app.js`, `frontend/index.html` | Static SPA: auth screen, board, confirm/cancel proposal UI | `app.js:2`, 19-47, 103-148, 1190-1235 |
-| `scripts/` | Manual operator checks (`check_*.py`), outside the automated suite; each is inert on import and guarded by `if __name__ == "__main__"` | `README.md` — Manual Checks |
+| `frontend/ui-logic.js`, `frontend/app.js`, `frontend/index.html` | Static vanilla-JS SPA: auth screen, board, confirm/cancel proposal UI; `ui-logic.js` holds the tested pure identity/session helpers (`CardsUi`) used by `app.js` | `CardsUi`, `hydrateIdentity`, `readSession`, `apiFetch` |
+| `scripts/` | Manual operator checks (`check_*.py`), outside the automated suite, plus the Node front-end logic test (`frontend-logic.test.mjs`) run via `node --test`; each Python script is inert on import and guarded by `if __name__ == "__main__"` | `README.md` — Manual Checks |
 
 **Layering.** Cards is the only extracted vertical slice:
 `app/cards/router.py` (HTTP transport) → `app/cards/service.py` (workflow
@@ -1108,3 +1108,52 @@ sanitized 500.
   through the dialect-neutral `?`-placeholder translation (pinned without a
   live server); the filtered read reaches PostgreSQL through
   `app.sql.execute` exactly like the existing card queries.
+
+---
+
+## 21. Frontend identity integration (Batch E1)
+
+- **Scope.** E1 changes only the vanilla-JS board UI so it can represent the
+  three backend roles and derive its identity from the server. No backend
+  route, schema, migration, or contract changed; the My Cards toggle, the
+  identity-based assignment controls, and the agent-aware approve/Done
+  buttons (E2–E4) are intentionally not built here.
+- **Tested pure layer.** `frontend/ui-logic.js` defines `CardsUi`
+  (`normalizeSession`, `sessionIsValid`, `meHydrationNeeded`,
+  `applyMeIdentity`, `sanitizeDetail`) as DOM-free, network-free functions.
+  It is loaded before `app.js` as a classic script (attaching the
+  `CardsUi` global) and is `require`-able from Node so the built-in test
+  runner (`node --test scripts/frontend-logic.test.mjs`) covers it with no
+  bundler, `package.json`, framework, or new dependency. The suite was
+  written failing-first (module absent) and then made green (15 pass).
+- **Role model.** `CardsUi.VALID_ROLES` mirrors the backend
+  `users.role` CHECK (`admin`, `member`, `agent`); the old UI hard-rejected
+  `agent`, so an agent could not restore a session. Enforcement of the
+  Batch D transition rules stays entirely server-side; the UI change only
+  lets an agent session load.
+- **Authoritative identity.** `readSession` normalizes the stored session
+  (a malformed cached `id` is dropped rather than invalidating the session,
+  and legacy id-less sessions stay valid). `hydrateIdentity` calls
+  `GET /auth/me` after login and when restoring a session that lacks a
+  server-derived id, and `applyMeIdentity` lets the server response
+  overwrite the cached `username`/`role` while never touching the bearer
+  token. No client-supplied value is trusted for identity.
+- **Unauthorized handling preserved.** `GET /auth/me` goes through
+  `apiFetch`; a `401` triggers the existing `handleUnauthorized` path
+  (clear session, show login). On a network/`/auth/me` failure that is not
+  a `401`, the stored session is left usable so the board still loads as
+  before; the login contract and admin/member behavior are unchanged.
+- **Sanitized errors.** The `403` branch of `apiFetch` now surfaces the
+  backend's own detail (for example "Agents cannot approve specs or move
+  cards to done") instead of a fixed string, passed through
+  `CardsUi.sanitizeDetail` which strips control characters and bounds
+  length. Displayed only via `alert`/`textContent` (never `innerHTML`), so
+  it stays consistent with the A05/XSS convention; nothing new is leaked
+  because the detail is already a sanitized API response field.
+- **Cache versioning.** `frontend/index.html` now loads
+  `ui-logic.js?v=1` before `app.js?v=4` to force a cache refresh for the
+  changed script.
+- **Not verified here.** No browser-level execution was run (the December
+  review notes the project has zero frontend/e2e tests); E1 correctness is
+  established through the Node-tested pure helpers plus syntax checks of
+  `ui-logic.js` and `app.js`. E2–E4 will need a browser acceptance pass.

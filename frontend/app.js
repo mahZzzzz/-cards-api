@@ -18,21 +18,16 @@ function readSession() {
     try {
         const raw = sessionStorage.getItem(SESSION_KEY);
 
-        if (!raw) return null;
-
-        const session = JSON.parse(raw);
-
-        if (
-            !session ||
-            typeof session.token !== "string" ||
-            !session.token ||
-            typeof session.username !== "string" ||
-            (session.role !== "admin" && session.role !== "member")
-        ) {
+        if (!raw) {
             return null;
         }
 
-        return session;
+        // Batch E1: validation now lives in the tested pure helper. The
+        // agent role is accepted alongside admin/member, sessions stored
+        // before the numeric id existed stay valid, and a malformed stored
+        // id is dropped instead of logging the user out (it is re-hydrated
+        // from /auth/me).
+        return CardsUi.normalizeSession(JSON.parse(raw));
 
     } catch (_) {
         return null;
@@ -122,14 +117,65 @@ async function apiFetch(path, options = {}) {
     }
 
     if (response.status === 403) {
+        // Batch E1: show the server's sanitized denial reason when it
+        // provides one (for example "Agents cannot approve specs or move
+        // cards to done", "Admin privileges required"), falling back to the
+        // old generic message for any generic/empty body. The text is
+        // control-character-stripped and length-bounded by the tested
+        // helper, and callers surface it only via alert/textContent, so no
+        // markup is ever interpreted. The backend still enforces every
+        // rule; this only reports its decision truthfully.
+        const detail = await readApiError(response);
+
         const error = new Error(
-            "You do not have permission to perform this action."
+            CardsUi.sanitizeDetail(
+                detail,
+                "You do not have permission to perform this action."
+            )
         );
         error.status = 403;
         throw error;
     }
 
     return response;
+}
+
+
+// Batch E1: the server session is the single source of truth for who the
+// caller is. /auth/me is fetched after a fresh login and whenever a stored
+// session predates the numeric id; the merged identity replaces any stale
+// local username/role, the token is never replaced, and a non-401 failure
+// simply leaves the stored session intact for a retry on next startup.
+// A 401 routes through apiFetch's existing unauthorized flow and aborts.
+async function hydrateIdentity(session) {
+    if (!CardsUi.meHydrationNeeded(session)) {
+        return session;
+    }
+
+    try {
+        const response = await apiFetch("/auth/me");
+
+        if (!response.ok) {
+            return session;
+        }
+
+        const updated = CardsUi.applyMeIdentity(session, await response.json());
+
+        if (updated) {
+            saveSession(updated);
+            showApp(updated);
+            return updated;
+        }
+
+        return session;
+
+    } catch (error) {
+        if (error && error.status === 401) {
+            return null;
+        }
+
+        return session;
+    }
 }
 
 // Get cards from the FastAPI backend
@@ -1194,7 +1240,7 @@ loginForm.addEventListener("submit", async (event) => {
 
         const data = await response.json();
 
-        const session = {
+        let session = {
             token: data.access_token,
             username: data.username,
             role: data.role
@@ -1203,6 +1249,18 @@ loginForm.addEventListener("submit", async (event) => {
         saveSession(session);
         loginPasswordInput.value = "";
         showApp(session);
+
+        // Batch E1: hydrate the numeric identity from /auth/me immediately
+        // after a successful login (authoritative server values). A stale or
+        // unreachable identity response keeps the working session; an
+        // expired token returns the user to the login screen.
+        const hydrated = await hydrateIdentity(session);
+
+        if (!hydrated) {
+            return;
+        }
+
+        session = hydrated;
         await loadCards();
 
     } catch (error) {
@@ -1243,7 +1301,18 @@ async function startApp() {
         return;
     }
 
-    showApp(session);
+    // Batch E1: when restoring a stored session, resolve the authoritative
+    // identity first so the header shows the server's username/role and the
+    // numeric id is available for later My Cards use. A stored session that
+    // already carries a valid id skips the request; an expired token returns
+    // the user to the login screen before the board loads.
+    const hydrated = await hydrateIdentity(session);
+
+    if (!hydrated) {
+        return;
+    }
+
+    showApp(hydrated);
     await checkApiHealth();
     await loadCards();
 }
