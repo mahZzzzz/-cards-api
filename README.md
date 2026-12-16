@@ -161,18 +161,20 @@ and revokes the one presented; a missing, invalid, or expired token returns
 > same route and cannot bypass it). Batch B added identity-linked
 > assignment: `assignee_id` references a real `admin`/`member`/`agent`
 > account (validated, database-enforced FK) while the legacy free-text
-> `assignee` keeps working unchanged. **E1–E3 (frontend) are done:** the UI
+> `assignee` keeps working unchanged. **E1–E4 (frontend) are done:** the UI
 > accepts `admin`/`member`/`agent` sessions, resolves the authoritative
 > identity from `GET /auth/me`, filters the board with the "My Cards"
-> toggle, and assigns by numeric account ID or "Assign to me" alongside the
-> preserved free-text name field. **Remaining limits:** E4's agent-aware
-> approve/Done button visibility is not implemented (the backend denies
-> those moves either way), there is no username picker or `GET /users`
-> directory (IDs are entered or taken from your own verified session), and
-> agents keep the member-level surface on other cards — whether an agent
-> may touch only cards assigned to it is an open instructor decision. Real
-> agent credentials must therefore stay unissued outside isolated tests
-> until the full bundle is reviewed.
+> toggle, assigns by numeric account ID or "Assign to me" alongside the
+> preserved free-text name field, and hides the Next Stage action on the
+> moves Batch D denies agents (`spec → ready`, `review → done`) while
+> keeping the working moves. **These UI rules are informational only —
+> the server enforces them for every client.** **Remaining limits:** no
+> username picker or `GET /users` directory (IDs are typed or taken from
+> your own verified session), and whether an agent may act only on cards
+> assigned to it is still an open instructor decision — the UI makes no
+> such claim. Real agent credentials must therefore stay unissued outside
+> isolated tests until the bundle is reviewed and a browser acceptance
+> pass is recorded.
 
 Cards accept two mutually exclusive assignment forms: the legacy
 `assignee` free-text label and the identity-linked `assignee_id` (an

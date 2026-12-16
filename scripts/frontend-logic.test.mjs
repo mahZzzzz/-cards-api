@@ -516,6 +516,138 @@ test("display output is plain text safe for textContent", () => {
     assert.ok(!display.includes("script"));
 });
 
+// ---------------------------------------------------------------------------
+// E4: role-aware next-stage decisions. This mirrors — and NEVER replaces —
+// the Batch D server rules: agents are denied spec -> ready (approval) and
+// review -> done (completion); every human move and the terminal done state
+// stay exactly as before. No ownership/assigned-card claim may appear.
+// ---------------------------------------------------------------------------
+
+const ALL_STATUSES = ["spec", "ready", "in_progress", "review", "done"];
+
+test("member and admin keep every valid next-stage move", () => {
+    for (const role of ["member", "admin"]) {
+        const expected = {
+            spec: "ready",
+            ready: "in_progress",
+            in_progress: "review",
+            review: "done",
+        };
+
+        for (const [status, next] of Object.entries(expected)) {
+            const decision = CardsUi.nextStageAction(role, status);
+
+            assert.equal(decision.visible, true, `${role}/${status}`);
+            assert.equal(decision.blocked, false, `${role}/${status}`);
+            assert.equal(decision.nextStatus, next, `${role}/${status}`);
+            assert.equal(decision.terminal, false, `${role}/${status}`);
+        }
+    }
+});
+
+test("agent keeps the doing-work moves", () => {
+    const started = CardsUi.nextStageAction("agent", "ready");
+    assert.equal(started.visible, true);
+    assert.equal(started.blocked, false);
+    assert.equal(started.nextStatus, "in_progress");
+
+    const submitted = CardsUi.nextStageAction("agent", "in_progress");
+    assert.equal(submitted.visible, true);
+    assert.equal(submitted.blocked, false);
+    assert.equal(submitted.nextStatus, "review");
+});
+
+test("agent approval move is hidden and blocked", () => {
+    const decision = CardsUi.nextStageAction("agent", "spec");
+
+    assert.equal(decision.visible, false);
+    assert.equal(decision.blocked, true);
+    assert.equal(decision.nextStatus, "ready");
+    assert.match(decision.message, /human|cannot/i);
+});
+
+test("agent completion move is hidden and blocked", () => {
+    const decision = CardsUi.nextStageAction("agent", "review");
+
+    assert.equal(decision.visible, false);
+    assert.equal(decision.blocked, true);
+    assert.equal(decision.nextStatus, "done");
+    assert.match(decision.message, /human|cannot/i);
+});
+
+test("terminal done behavior is preserved for every role", () => {
+    for (const role of ["admin", "member", "agent"]) {
+        const decision = CardsUi.nextStageAction(role, "done");
+
+        assert.equal(decision.visible, true, role);
+        assert.equal(decision.terminal, true, role);
+        assert.equal(decision.blocked, false, role);
+        assert.equal(decision.nextStatus, null, role);
+    }
+});
+
+test("unknown status falls back to the existing terminal-style behavior", () => {
+    const decision = CardsUi.nextStageAction("member", "archived");
+
+    assert.equal(decision.visible, true);
+    assert.equal(decision.terminal, true);
+    assert.equal(decision.nextStatus, null);
+});
+
+test("unrecognized or missing role shows no stage action", () => {
+    for (const role of [null, undefined, "wizard", "root"]) {
+        const decision = CardsUi.nextStageAction(role, "ready");
+
+        assert.equal(decision.visible, false, String(role));
+        assert.equal(decision.blocked, true, String(role));
+        assert.equal(decision.nextStatus, null, String(role));
+    }
+});
+
+test("no message may claim cards are restricted by assignment", () => {
+    // Requirement 7: the ownership/assigned-card policy is UNRESOLVED;
+    // the UI must never imply it exists.
+    for (const role of ["agent", "member", "admin"]) {
+        for (const status of ALL_STATUSES) {
+            const { message } = CardsUi.nextStageAction(role, status);
+
+            if (message) {
+                assert.doesNotMatch(
+                    message,
+                    /assign|own card|assigned to (you|the agent)/i,
+                    `${role}/${status}: ${message}`
+                );
+            }
+        }
+    }
+});
+
+test("stage-decision messages are markup-free", () => {
+    for (const role of ["agent", "member", "admin", null]) {
+        for (const status of [...ALL_STATUSES, "bogus"]) {
+            const { message } = CardsUi.nextStageAction(role, status);
+
+            if (message) {
+                assert.ok(!message.includes("<"), `${role}/${status}`);
+                assert.ok(!message.includes(">"), `${role}/${status}`);
+            }
+        }
+    }
+});
+
+test("matrix invariant: blocked never coincides with a suggested next status while visible", () => {
+    for (const role of ["agent", "member", "admin"]) {
+        for (const status of ALL_STATUSES) {
+            const decision = CardsUi.nextStageAction(role, status);
+
+            if (decision.visible && !decision.terminal) {
+                assert.equal(decision.blocked, false);
+                assert.ok(decision.nextStatus);
+            }
+        }
+    }
+});
+
 test("save plan messages are markup-free", () => {
     const plans = [
         CardsUi.assignmentSavePlan({ text: "x", accountIdRaw: "1" }),

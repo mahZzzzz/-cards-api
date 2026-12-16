@@ -388,6 +388,83 @@
         return "Unassigned";
     }
 
+    // -----------------------------------------------------------------------
+    // E4: role-aware next-stage visibility (informs, never enforces)
+    // -----------------------------------------------------------------------
+
+    // Mirrors the server's ALLOWED_TRANSITIONS plus the Batch D agent
+    // denials. The backend remains the single authority: whatever this
+    // returns, a forbidden PATCH still answers 403 with the sanitized
+    // server detail. No claim about card ownership/assignment is made -
+    // that policy is unresolved.
+    var NEXT_STAGE = {
+        spec: "ready",
+        ready: "in_progress",
+        in_progress: "review",
+        review: "done",
+    };
+
+    function nextStageAction(role, status) {
+        if (status === "done") {
+            // Existing terminal behavior preserved for every role: the
+            // button stays and clicking yields the current explanation.
+            return {
+                visible: true,
+                nextStatus: null,
+                terminal: true,
+                blocked: false,
+                message: null,
+            };
+        }
+
+        if (VALID_ROLES.indexOf(role) === -1) {
+            // Unknown/absent role (should be impossible after E1 session
+            // validation): show no action; the server decides everything.
+            return {
+                visible: false,
+                nextStatus: null,
+                terminal: false,
+                blocked: true,
+                message: null,
+            };
+        }
+
+        var next = NEXT_STAGE[status];
+
+        if (!next) {
+            // Unrecognized status: mirror the old generic fallback so the
+            // click still yields the existing "cannot move" explanation.
+            return {
+                visible: true,
+                nextStatus: null,
+                terminal: true,
+                blocked: false,
+                message: null,
+            };
+        }
+
+        if (role === "agent" && (status === "spec" || status === "review")) {
+            return {
+                visible: false,
+                nextStatus: next,
+                terminal: false,
+                blocked: true,
+                message:
+                    status === "spec"
+                        ? "Agents cannot approve specs. A human must move this card to Ready."
+                        : "Agents cannot move cards to Done. A human must validate and close this card.",
+            };
+        }
+
+        return {
+            visible: true,
+            nextStatus: next,
+            terminal: false,
+            blocked: false,
+            message: null,
+        };
+    }
+
     return {
         VALID_ROLES: VALID_ROLES,
         sessionIsValid: sessionIsValid,
@@ -402,5 +479,6 @@
         assignToMePlan: assignToMePlan,
         assignmentClearPlan: assignmentClearPlan,
         assignmentDisplay: assignmentDisplay,
+        nextStageAction: nextStageAction,
     };
 });

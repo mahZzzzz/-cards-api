@@ -427,6 +427,20 @@ async function showCardDetails(cardId) {
         document.getElementById("detail-status").textContent =
             card.status.replaceAll("_", " ");
 
+        // E4: reflect the server-side Batch D agent rules in this modal.
+        // Visibility is information only - the backend stays authoritative,
+        // and any forbidden request still renders the sanitized 403 detail.
+        const viewerRole = (readSession() || {}).role;
+        const stageDecision = CardsUi.nextStageAction(viewerRole, card.status);
+
+        nextStageButton.hidden = !stageDecision.visible;
+
+        if (stageDecision.message) {
+            nextStageButton.title = stageDecision.message;
+        } else {
+            nextStageButton.removeAttribute("title");
+        }
+
         // E3: identity-linked rows show as "Account #N" (never an invented
         // name); legacy rows show the stored free text exactly. The verified
         // viewer id (only ever from /auth/me) adds a "(you)" marker.
@@ -572,32 +586,43 @@ closeDetailsButton.addEventListener("click", () => {
 
 const nextStageButton = document.getElementById("next-stage-btn");
 
-const stages = [
-    "spec",
-    "ready",
-    "in_progress",
-    "review",
-    "done"
-];
-
 nextStageButton.addEventListener("click", async () => {
     const cardId = detailsModal.dataset.cardId;
 
     if (!cardId) return;
 
-    const currentStatus = document
-        .getElementById("detail-status")
-        .textContent
-        .replaceAll(" ", "_");
+    // E4: prefer the card object loaded when the modal opened; fall back to
+    // the rendered text only if it is somehow unavailable.
+    const currentStatus = detailsCard
+        ? detailsCard.status
+        : document
+            .getElementById("detail-status")
+            .textContent
+            .replaceAll(" ", "_");
 
-    const currentIndex = stages.indexOf(currentStatus);
+    const session = readSession();
+    const decision = CardsUi.nextStageAction(
+        session ? session.role : null,
+        currentStatus
+    );
 
-    if (currentIndex === -1 || currentIndex === stages.length - 1) {
+    if (decision.terminal) {
         alert("This card cannot move to another stage.");
         return;
     }
 
-    const nextStatus = stages[currentIndex + 1];
+    if (decision.blocked || !decision.visible) {
+        // Defense in depth: hiding the button is information, never the
+        // control. If a stale state ever reaches a send anyway, the server
+        // still answers 403 and apiFetch surfaces the sanitized detail.
+        alert(
+            decision.message ||
+                "You cannot move this card to the next stage."
+        );
+        return;
+    }
+
+    const nextStatus = decision.nextStatus;
 
     try {
         const response = await apiFetch(`/cards/${cardId}`, {

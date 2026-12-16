@@ -1113,12 +1113,13 @@ sanitized 500.
 
 ## 21. Frontend identity integration (Batches E1–E3)
 
-- **Scope.** E1–E3 change only the vanilla-JS board UI: E1 represents the
+- **Scope.** E1–E4 change only the vanilla-JS board UI: E1 represents the
   three backend roles and derives identity from the server; E2 adds the My
-  Cards toggle; E3 adds identity-based assignment controls. No backend
-  route, schema, migration, or contract changed; only E4's agent-aware
-  approve/Done button visibility (and any `GET /users` picker, an open
-  decision) remain unbuilt.
+  Cards toggle; E3 adds identity-based assignment controls; E4 adds
+  agent-aware next-stage visibility mirroring (never replacing) the
+  server's Batch D rules. No backend route, schema, migration, or contract
+  changed in any E step; a `GET /users` directory/picker remains an open
+  decision and is not built.
 - **Tested pure layer.** `frontend/ui-logic.js` defines `CardsUi`
   (`normalizeSession`, `sessionIsValid`, `meHydrationNeeded`,
   `applyMeIdentity`, `sanitizeDetail`, `myCardsRequestPlan`,
@@ -1154,16 +1155,17 @@ sanitized 500.
   length. Displayed only via `alert`/`textContent` (never `innerHTML`), so
   it stays consistent with the A05/XSS convention; nothing new is leaked
   because the detail is already a sanitized API response field.
-- **Cache versioning.** `frontend/index.html` now loads
-  `ui-logic.js?v=1` before `app.js?v=4` to force a cache refresh for the
-  changed script.
+- **Cache versioning.** `frontend/index.html` loads `ui-logic.js` before
+  `app.js`; the version queries now stand at `style.css?v=2`,
+  `ui-logic.js?v=4`, `app.js?v=7` after E4.
 - **Not verified here.** No browser-level execution was run (the December
-  review notes the project has zero frontend/e2e tests); E1 correctness is
-  established through the Node-tested pure helpers plus syntax checks of
-  `ui-logic.js` and `app.js`. A combined browser acceptance pass for
-  E1+E2+E3 (login as each role, toggle on/off, assign by ID, assign-to-me,
-  remove, invalid id, expired session, offline restore) has not been run
-  yet and remains owed before E4 closes the batch.
+  review notes the project has zero frontend/e2e tests); E1–E4 correctness
+  is established through the Node-tested pure helpers (56 tests) plus
+  syntax checks of `ui-logic.js` and `app.js`. A combined browser
+  acceptance pass (login as each role, My Cards toggle, assign by ID,
+  assign-to-me, remove, invalid id, agent next-stage visibility, expired
+  session, offline restore) has not been performed and remains owed
+  before the E batch is considered visually verified.
 - **E2 (My Cards toggle).** `frontend/index.html` adds an accessible
   checkbox (`label`+`input`, session bar) and a `role=status` /
   `aria-live=polite` line above the board grid (kept outside the CSS grid
@@ -1210,3 +1212,20 @@ sanitized 500.
   No create/edit/comment/PRD/assistant flow was modified; agents keep the
   same server-enforced permissions. Versions bumped
   (`ui-logic.js?v=3`, `app.js?v=6`, `style.css?v=2`).
+- **E4 (agent-aware status controls).** `CardsUi.nextStageAction(role,
+  status)` returns `{visible, nextStatus, terminal, blocked, message}`
+  mirroring the server map plus the Batch D denials: `agent` hides (and is
+  guarded against clicking) `spec → ready` and `review → done` while
+  keeping `ready → in_progress` and `in_progress → review`; `member`/
+  `admin` keep every existing move; `done` and unknown statuses preserve
+  the existing "cannot move" behavior for all roles; an unrecognized/
+  absent role shows no action. `showCardDetails` applies it per card
+  (button `hidden` + explanatory `title`), and the click handler re-runs
+  the decision as defense in depth, replacing the old `stages` index
+  arithmetic with the helper's `nextStatus`. **Visibility is information,
+  never the control**: the backend still answers every forbidden move with
+  403, whose sanitized detail is displayed through the E1 `apiFetch`
+  path. Blocked messages name only the human approval/completion rule —
+  tested never to mention assignment or card ownership, which remains an
+  unresolved instructor decision. Versions bumped
+  (`ui-logic.js?v=4`, `app.js?v=7`).
