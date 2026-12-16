@@ -59,6 +59,20 @@ class NullFieldError(Exception):
         self.field = field
 
 
+class AssigneeNotFound(Exception):
+    """Batch B: assignee_id does not reference an existing user.
+
+    Carries no user data; the router answers the fixed sanitized 422
+    detail for both the plain unknown-id case and the deleted-in-the-race
+    case (the foreign-key violation raised by the repository is mapped
+    here so no driver error detail escapes).
+    """
+
+    def __init__(self, assignee_id: int):
+        super().__init__(assignee_id)
+        self.assignee_id = assignee_id
+
+
 def create_card(payload: CardCreate) -> CardRead:
     """Create a spec card, persist it, then publish it in the cache.
 
@@ -67,18 +81,34 @@ def create_card(payload: CardCreate) -> CardRead:
     The whole persist-then-publish section runs under the shared state lock
     because routes execute on the threadpool; the lock restores the total
     ordering the event loop used to provide implicitly.
+
+    Batch B: a non-null ``assignee_id`` (the model already guarantees it is
+    the only assignment form set) must reference an existing user. The
+    pre-check answers unknown ids with ``AssigneeNotFound`` and the
+    foreign-key violation raised inside the insert transaction maps to the
+    same error, so a race never reaches the client as a 500.
     """
 
+    if (
+        payload.assignee_id is not None
+        and not repository.user_exists(payload.assignee_id)
+    ):
+        raise AssigneeNotFound(payload.assignee_id)
+
     with state.lock:
-        card_id = repository.create_card(
-            {
-                "id": state.next_card_id,
-                "title": payload.title,
-                "description": payload.description,
-                "status": CardStatus.SPEC.value,
-                "assignee": payload.assignee,
-            }
-        )
+        try:
+            card_id = repository.create_card(
+                {
+                    "id": state.next_card_id,
+                    "title": payload.title,
+                    "description": payload.description,
+                    "status": CardStatus.SPEC.value,
+                    "assignee": payload.assignee,
+                    "assignee_id": payload.assignee_id,
+                }
+            )
+        except repository.AssigneeReferenceViolation as error:
+            raise AssigneeNotFound(payload.assignee_id) from error
 
         new_card = CardRead(
             id=card_id,
@@ -86,6 +116,7 @@ def create_card(payload: CardCreate) -> CardRead:
             description=payload.description,
             status=CardStatus.SPEC,
             assignee=payload.assignee,
+            assignee_id=payload.assignee_id,
         )
 
         state.cards[new_card.id] = new_card
@@ -122,9 +153,7 @@ def get_card(card_id: int) -> CardRead:
     return CardRead.model_validate(row)
 
 
-def _validated_update(
-    row: dict, changes: dict, actor: dict | None = None
-) -> dict:
+def _validated_update(row: dict, changes: dict, actor: dict | None = None) -> dict:
     """Validate a partial update against the persisted row, then build the next.
 
     The same null-field and workflow rules the cache-based path enforced are now
@@ -174,8 +203,25 @@ def _validated_update(
     if "description" in changes and changes["description"] is None:
         raise NullFieldError("description")
 
+    # Batch B: a non-null assignee_id must reference an existing user
+    # (human or agent). The foreign key stays the authority against a race
+    # with a concurrent operator delete; this pre-check is what answers the
+    # plain unknown-id request with the sanitized 422 before any write.
+    # The model validator already rejected payloads carrying both
+    # non-null assignment forms, so exactly one side can be set here.
+    if changes.get("assignee_id") is not None:
+        if not repository.user_exists(changes["assignee_id"]):
+            raise AssigneeNotFound(changes["assignee_id"])
+
     updated_data = current_card.model_dump()
     updated_data.update(changes)
+
+    # Deterministic single-representation switching: setting one assignment
+    # form clears the other, while an explicit null clears only its own.
+    if changes.get("assignee_id") is not None:
+        updated_data["assignee"] = None
+    elif changes.get("assignee") is not None:
+        updated_data["assignee_id"] = None
 
     return CardRead.model_validate(updated_data).model_dump(mode="json")
 
@@ -218,7 +264,13 @@ def update_card(
         return _validated_update(row, changes, actor)
 
     with state.lock:
-        persisted = repository.update_card(card_id, _capture_and_validate)
+        try:
+            persisted = repository.update_card(card_id, _capture_and_validate)
+        except repository.AssigneeReferenceViolation as error:
+            # The referenced user disappeared between the transaction's
+            # existence check and the UPDATE; the FK rolled the write back
+            # (no field changed) and the card keeps its previous row.
+            raise AssigneeNotFound(changes.get("assignee_id")) from error
 
         if persisted is None:
             raise CardNotFound(card_id)

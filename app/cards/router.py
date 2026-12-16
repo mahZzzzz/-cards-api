@@ -27,6 +27,11 @@ router = APIRouter()
 # carry; titles, descriptions and assignees never reach the log.
 AGENT_FORBIDDEN_DETAIL = "Agents cannot approve specs or move cards to done"
 
+# Batch B: the stable 422 body for an assignee_id that does not reference
+# an existing user. Unknown and raced-away ids answer identically, so the
+# response never confirms whether an id ever existed.
+UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
+
 
 @router.post(
     "/cards",
@@ -38,7 +43,13 @@ def create_card(
     request: Request,
     user: dict = Depends(get_current_user),
 ):
-    new_card = card_service.create_card(card)
+    try:
+        new_card = card_service.create_card(card)
+    except card_service.AssigneeNotFound:
+        raise HTTPException(
+            status_code=422,
+            detail=UNKNOWN_ASSIGNEE_ID_DETAIL,
+        ) from None
 
     # M-13 Build C: one success event per committed creation. The audit
     # names the actor by ID, the action and the new card ID, and never the
@@ -179,6 +190,13 @@ def update_card(
         raise HTTPException(
             status_code=409,
             detail="Illegal card status transition"
+        ) from None
+    except card_service.AssigneeNotFound:
+        # Batch B: unknown or raced-away assignee_id. The transaction
+        # rolled back, so no field changed and no success event follows.
+        raise HTTPException(
+            status_code=422,
+            detail=UNKNOWN_ASSIGNEE_ID_DETAIL,
         ) from None
     except card_service.ForbiddenTransition as error:
         # Batch D: a workflow-legal move denied by the actor's role. The

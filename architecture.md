@@ -80,10 +80,10 @@ approved nor performed.
 | `app/sql.py` | Dialect-neutral SQL execution seam; `?` placeholders translated to `%s` for PostgreSQL | `execute`, `translate_placeholders`, `backend_for` |
 | `app/postgres_adapter.py` | PostgreSQL DB-API and row adapter, wired into `get_connection` whenever `DATABASE_URL` selects PostgreSQL | `PostgresConnection`, `Row`, `Cursor` |
 | `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
-| `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial`, `0002_agent_role` |
+| `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role` + `0003_assignee_identity`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial`, `0002_agent_role`, `0003_assignee_identity` |
 | `database.py` | Connection factory and backend selection, schema bootstrap, PostgreSQL startup preflight, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `preflight_postgres`, `consume_ai_quotas` |
 | `app/auth.py` | Password hashing, token issue/verify, login/logout, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
-| `app/models.py` | Pydantic contracts, status enum, transition table, agent-forbidden transition set, text validation | 6-21, 51-84, 96-138 |
+| `app/models.py` | Pydantic contracts, status enum, transition table, agent-forbidden transition set, assignment exclusivity, text validation | 6-21, 51-84, 96-138 |
 | `app/security_logging.py` | Structured, bounded audit events | 1-94 |
 | `importer.py` | PDF page/text extraction, OCR via Tesseract, processing limits | 10-12, 55-70, 88-137, 140-220 |
 | `prd_service.py` | PRD text → validated `Breakdown` proposals | 26-56 |
@@ -194,6 +194,10 @@ still the default and production database:
   The `0002_agent_role` revision (December 2026, Batch A) widens the
   `users.role` CHECK to accept the `agent` account role — a table rebuild on
   SQLite, a named-constraint swap on PostgreSQL — and preserves all rows.
+  The `0003_assignee_identity` revision (Batch B) adds nullable
+  `cards.assignee_id` with a foreign key to `users.id` (inline
+  `ADD COLUMN ... REFERENCES` on SQLite, named constraint on PostgreSQL),
+  preserving all existing card rows and their free-text assignees.
   `migrations/env.py` refuses the project's real `cards.db`, and online
   PostgreSQL migrations remain disabled.
 - PostgreSQL-specific SQL branches exist for `RETURNING id` on user inserts,
@@ -562,7 +566,7 @@ because the suite is green.
 
 | ID and official category | Project-specific risk | Current mitigation | Status | Code / test evidence | Residual risk |
 |---|---|---|---|---|---|
-| **A01 Broken Access Control** | Single shared board: any authenticated member can read, patch and comment on every card; a missing dependency on a future route exposes writes | `get_current_user` on every data route, `require_admin` on `DELETE /cards/{id}`, the Batch D agent role gate inside the single card-update transaction (`spec → ready` and `review → done` denied to `agent` with one `authz.denied` event), comment author taken from the session (client `author` ignored), 401 evaluated before 403, header auth with no cookies | **Partial** | `app/auth.py:require_admin`, `app/cards/service.py:_validated_update`, `app/cards/router.py:update_card`, `app/main.py` route dependencies, `app/models.py:CommentCreate`; `tests/test_auth.py::test_member_cannot_delete_card`, `::test_invalid_token_takes_precedence_over_role_check`, `::test_comment_author_cannot_be_spoofed_by_member`, `tests/test_security_audit_log.py::test_authorization_denial_is_audited_once`, `tests/test_agent_authorization.py` | No card ownership, tenancy or per-card ACL (§7, ADR-P2; accepted by N-7 decision 1); agents keep member-level field-edit scope until the identity bundle (no `assignee_id` yet); protection depends on each new route remembering its dependency; no per-resource test coverage |
+| **A01 Broken Access Control** | Single shared board: any authenticated member can read, patch and comment on every card; a missing dependency on a future route exposes writes | `get_current_user` on every data route, `require_admin` on `DELETE /cards/{id}`, the Batch D agent role gate inside the single card-update transaction (`spec → ready` and `review → done` denied to `agent` with one `authz.denied` event), comment author taken from the session (client `author` ignored), 401 evaluated before 403, header auth with no cookies | **Partial** | `app/auth.py:require_admin`, `app/cards/service.py:_validated_update`, `app/cards/router.py:update_card`, `app/main.py` route dependencies, `app/models.py:CommentCreate`; `tests/test_auth.py::test_member_cannot_delete_card`, `::test_invalid_token_takes_precedence_over_role_check`, `::test_comment_author_cannot_be_spoofed_by_member`, `tests/test_security_audit_log.py::test_authorization_denial_is_audited_once`, `tests/test_agent_authorization.py` | No card ownership, tenancy or per-card ACL (§7, ADR-P2; accepted by N-7 decision 1); agents keep member-level field-edit scope (open ownership decision, §19); protection depends on each new route remembering its dependency; no per-resource test coverage |
 | **A02 Security Misconfiguration** | Development defaults reaching production, exposed docs, over-wide CORS, undefined proxy trust | `get_environment` fails fast on unknown `APP_ENV`, `_docs_settings` removes Swagger/ReDoc/OpenAPI in production, `SECURITY_HEADERS` plus production CSP, explicit localhost CORS allow-list with `allow_credentials=False`, `.env`/`cards.db`/`sample_prds/` gitignored, CI `contents: read`, `pytest.ini` collection isolation | **Partial** | `app/main.py:get_environment`, `create_app`, `.gitignore`, `.github/workflows/tests.yml`, `pytest.ini`; `tests/test_security_headers.py`, `tests/test_repo_hygiene.py` | No TLS/HSTS; `APP_ENV` defaults to *development*; single-worker and `--reload` guidance is prose only; no trusted-proxy contract; no secret-scanning job |
 | **A03 Software Supply Chain Failures** | Transitive drift or typosquatting, a heavy unpinned-by-structure ML stack, runtime-downloaded model weights and an external Tesseract binary, mutable Action tags | Exact `==` pins in `requirements.txt` (including many transitive packages); separate `dependency-audit` CI job running `pip-audit`; parser and OCR cost caps | **Partial** | `requirements.txt`, `.github/workflows/tests.yml` (`dependency-audit` job), `embeddings.py`, `importer.py` | No hash-pinned lock file, SBOM or VEX; audit is not merge-gating and not scheduled; Actions pinned by major tag, not SHA; Hugging Face model revision and Tesseract binary are neither pinned nor verified; no runtime integrity monitoring |
 | **A04 Cryptographic Failures** | Credential and session exposure in transit and at rest; weak KDF; downgrade of stored hashes | `hash_password` scrypt with `SCRYPT_N` 2^17/r 8/p 1, 16-byte salt, 32-byte digest, explicit `SCRYPT_MAXMEM`; `verify_password` constant-time compare using stored parameters; `_parse_stored_hash` rejects malformed rows; `_password_hash_needs_rehash` upgrades without downgrading; opaque tokens with only `hash_token` digests stored; N-3 `MIN_BOOTSTRAP_ADMIN_PASSWORD_LENGTH` = 15 | **Partial** | `app/auth.py`; `database.py` users/sessions; `tests/test_auth.py::test_new_hashes_use_hardened_parameters`, `::test_legacy_hash_still_verifies`, `::test_login_does_not_downgrade_stronger_hash`, `::test_login_stores_only_token_hash`, `::test_n3_bootstrap_rejects_short_password_without_creating_user` | Plain HTTP puts bearer tokens on the wire; SQLite is unencrypted; token lookup is an unsalted SHA-256 (acceptable for 256-bit random values but unrotated); the bootstrap policy checks length only — no composition, breach-list or rotation rule |
@@ -684,12 +688,14 @@ separate ADR file).
 | AD-14 | PostgreSQL prepared behind explicit seams: validated `DATABASE_URL`, an opted-in psycopg connection path, dialect-neutral SQL, Alembic baseline, data-migration tooling; the runtime path was verified live by opt-in suites against a disposable rehearsal database | SQLite remains the default; no production cutover has been approved or performed, online Alembic migrations stay disabled, and the migration command has no automated live-server test |
 
 **Confirmed product decisions (N-7).** These are approved baseline policies,
-not proposals, and each matches the running code cited.
+not proposals, and each matches the running code cited. Where a later
+instructor instruction amended a decision, the row carries an explicit
+*Post-N7 amendment* note instead of a silent rewrite.
 
 | ID | Confirmed policy | Where enforced |
 |---|---|---|
-| N7-1 | `assignee` is descriptive free text; cards record no creator or owner; editing is board-wide | `app/models.py:CardCreate`/`CardUpdate`, the `cards` schema in `database.initialize_database`, `app/cards/service.update_card` |
-| N7-2 | `member` may create, read, update, move, assign, and comment; only `admin` deletes | `app/auth.py:get_current_user`/`require_admin`, route dependencies in `app/cards/router.py` and `app/main.py` |
+| N7-1 | `assignee` is descriptive free text; cards record no creator or owner; editing is board-wide. *Post-N7 amendment (Batch B):* the instructor's week-5 next step ("make the assignee a user or agent ID") added a mutually-exclusive `assignee_id` identity reference alongside the preserved free-text `assignee`; the no-creator/no-owner/no-ACL half stands, and no independent-review rule was added for humans | `app/models.py:CardCreate`/`CardUpdate` (exclusivity validator), the `cards` schema in `database.initialize_database` and `0003_assignee_identity`, `app/cards/service.update_card` |
+| N7-2 | `member` may create, read, update, move, assign, and comment; only `admin` deletes. *Post-N7 amendment (Batch D):* the new `agent` account role is denied `spec → ready` and `review → done`; human permissions unchanged | `app/auth.py:get_current_user`/`require_admin`, route dependencies in `app/cards/router.py` and `app/main.py`, `app/models.py:AGENT_FORBIDDEN_TRANSITIONS`, `app/cards/service.py:_validated_update` |
 | N7-3 | One-way workflow; backward and post-`done` transitions remain forbidden | `app/models.py:ALLOWED_TRANSITIONS`, `app/cards/service.update_card`, `assistant_service.py:_build_move_card_proposal` |
 | N7-4 | Bootstrap admin from environment; members created only by an operator; no public registration | `app/auth.py:ensure_bootstrap_admin`, `database.create_user`, README onboarding procedure |
 | N7-5 | PRD preview saves nothing; drafts are selected and confirmed with "Add selected"; no pre-save editing; later edits use `PATCH` | `app/main.py:preview_prd`, `frontend/app.js` PRD handlers, `app/cards/router.update_card` |
@@ -809,6 +815,7 @@ sanitized 500.
   `tests/test_postgres_preflight.py`, `tests/test_postgres_live_preflight.py`,
   `tests/test_alembic_schema.py`, `tests/test_alembic_postgres.py`,
   `tests/test_agent_role.py`, `tests/test_agent_authorization.py`,
+  `tests/test_assignee_identity.py`,
   `tests/test_concurrency_safety.py` and `tests/test_data_migration.py`. An
   earlier revision recorded a `pytest tests` run of 359 passed after the N-3
   and N-4 fixes; this documentation update did not run the suite, so that figure
@@ -986,14 +993,14 @@ sanitized 500.
   `ready → in_progress` and `in_progress → review` remain agent-permitted
   (the doing-work moves). Human roles keep the full N7-2 surface; Batch D
   imposes no independent-approval rule on humans.
-- **Remaining limits (Batch B scope, not fixed here).** Agents still have
-  the member-level surface on everything else — field edits, assignment of
-  any card to any free-text name, comments, assistant, PRD preview —
-  because identity-linked assignment (`assignee_id`), the
-  agent-touches-only-its-own-cards policy, and the board UI role handling
-  are unresolved later batches. **Safety gate stands: no real agent
-  accounts provisioned and no agent credentials issued outside isolated
-  tests until the identity bundle ships and the instructor reviews it.**
+- **Remaining limits (after Batch B, still open).** Agents still have
+  the member-level surface on everything else — field edits, assignment
+  of any card (by name or by `assignee_id` since §19), comments,
+  assistant, PRD preview — because the agent-touches-only-its-own-cards
+  policy and the board UI role handling are unresolved later batches.
+  **Safety gate stands: no real agent accounts provisioned and no agent
+  credentials issued outside isolated tests until the identity bundle
+  ships and the instructor reviews it.**
 - **Compatibility.** The revision is additive and rewrites no rows: user
   IDs, usernames, scrypt hashes, roles, sessions, tokens, cards, comments
   and legacy free-text assignees survive `upgrade → downgrade → upgrade`
@@ -1010,3 +1017,53 @@ sanitized 500.
   answered `200` and logged a successful `card.updated` event; after the
   fix it answers `403` with exactly one `authz.denied` event). The OpenAPI
   contract test pins the new `PATCH` `403` response description.
+
+---
+
+## 19. Identity-linked assignment (Batch B)
+
+- **What was added.** Alembic revision `0003_assignee_identity` (revising
+  `0002_agent_role`; no earlier revision edited) adds nullable
+  `cards.assignee_id INTEGER REFERENCES users(id)`: a raw
+  `ALTER TABLE ... ADD COLUMN ... REFERENCES` statement on SQLite (SQLite
+  cannot add a table-level FK afterwards; the statement mirrors the
+  bootstrap DDL byte-for-shape so the parity signature test holds) and a
+  named `cards_assignee_id_fkey` constraint on PostgreSQL (offline SQL
+  only; online PG migrations stay disabled). Both revision constants move
+  to the new head (`POSTGRES_BASELINE_REVISION`,
+  `EXPECTED_ALEMBIC_REVISION`); the preflight therefore requires PG
+  targets prepared through head before this build boots — databases from
+  before Batch B lack the column the runtime reads, so the operator
+  upgrade to head is mandatory, not optional.
+- **API surface.** `assignee_id` is additive on
+  `CardCreate`/`CardUpdate`/`CardRead`; the legacy `assignee` free-text
+  field, its validation, and its stored values are untouched. Exclusivity
+  is model-enforced (both non-null → 422) and service-normalized
+  (setting one clears the other; each explicit null clears its own).
+  Non-positive ids are 422 via the field constraint. Unknown ids answer
+  the fixed 422 detail; inside the locked write transaction the foreign
+  key is the authority, and the repository translates a race-time FK
+  violation into the same sanitized domain error (never a 500) while the
+  transaction rolls back, leaving the card exactly as it was.
+- **What stayed stable.** The Board Assistant and PRD duplicate-check
+  context rows are explicitly projected to the five keys
+  (`repository.list_cards_for_ai_context`) so no internal identifier
+  enters a model prompt and the AI input contract does not drift with the
+  card schema. The M-13 audit path is unchanged: `fields_changed` may now
+  list the `assignee_id` key name (never a value), and the in-transaction
+  pre-image capture is preserved. Batch D enforcement is unaffected: the
+  role gate still runs inside the same transaction, and agent-denied
+  transitions remain 403.
+- **Data preservation.** Upgrade, downgrade-to-0002, and re-upgrade keep
+  every card row, legacy `assignee` text, user, session, counter, and
+  comment value (pinned by `tests/test_assignee_identity.py` against
+  disposable databases). Dangling references cannot exist: the FK refuses
+  both unknown ids and deletion of a referenced user while rows point at
+  it (fail-closed), which the operator docs note as a
+  user-lifecycle constraint (no user-delete endpoint exists).
+- **Unresolved decisions (not invented here).** Whether an agent may edit
+  or move only cards assigned to it; whether a human assignee or the
+  admin must confirm moving `in_progress → review`; `GET /cards?assignee=`
+  / "My Cards", `/auth/me`, and `/users` visibility (Batch C/E scope);
+  frontend role-aware assignment (Batch E). These remain instructor
+  decisions per the December report's open questions.

@@ -16,6 +16,7 @@ def card(card_id: int, title: str = "Repository card") -> dict:
         "description": "Stored by the repository",
         "status": "spec",
         "assignee": None,
+        "assignee_id": None,
     }
 
 

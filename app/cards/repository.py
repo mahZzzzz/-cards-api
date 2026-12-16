@@ -33,6 +33,49 @@ class _ParentCardUnavailable(Exception):
     """
 
 
+class AssigneeReferenceViolation(Exception):
+    """The ``assignee_id`` foreign key failed inside a card write.
+
+    Raised by :func:`create_card` / :func:`update_card` when a referenced
+    user was deleted between the service's existence check and the locked
+    write. The transaction rolls back, and the service maps this to the same
+    sanitized domain error as a plain unknown id, so the route answers 422
+    instead of leaking a raw driver IntegrityError as a 500.
+    """
+
+
+def _check_assignee_fk(error: Exception) -> None:
+    """Translate an ``assignee_id`` foreign-key failure, re-raise otherwise."""
+
+    if _is_foreign_key_violation(error):
+        raise AssigneeReferenceViolation() from error
+
+    raise
+
+
+def user_exists(user_id: int) -> bool:
+    """Return True when a users row with this ID exists.
+
+    Batch B assignment validation. The read runs on its own connection; the
+    authoritative guard against a race is the foreign key itself, which
+    :func:`create_card` and :func:`update_card` translate inside their
+    transactions.
+    """
+
+    connection = database.get_connection()
+
+    try:
+        row = execute_sql(
+            connection,
+            "SELECT 1 FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return row is not None
+
+
 def _is_foreign_key_violation(error: Exception) -> bool:
     """Return True for a SQLite or PostgreSQL foreign-key constraint failure.
 
@@ -72,22 +115,31 @@ def create_card(card: dict):
                 database.CARD_COUNTER,
                 "cards",
             )
-            execute_sql(
-                connection,
-                """
-                INSERT INTO cards (
-                    id, title, description, status, assignee
+            try:
+                execute_sql(
+                    connection,
+                    """
+                    INSERT INTO cards (
+                        id, title, description, status, assignee,
+                        assignee_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        card_id,
+                        card["title"],
+                        card["description"],
+                        card["status"],
+                        card.get("assignee"),
+                        card.get("assignee_id"),
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    card_id,
-                    card["title"],
-                    card["description"],
-                    card["status"],
-                    card.get("assignee"),
-                ),
-            )
+            except Exception as error:
+                # Batch B: the referenced user disappeared between the
+                # service's existence check and this insert. Roll the whole
+                # transaction back (allocation included) and report the same
+                # sanitized error the service maps to 422.
+                _check_assignee_fk(error)
     finally:
         connection.close()
 
@@ -105,14 +157,16 @@ def save_card(card: dict):
                 connection,
                 """
                 INSERT INTO cards (
-                    id, title, description, status, assignee
+                    id, title, description, status, assignee,
+                    assignee_id
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     description = excluded.description,
                     status = excluded.status,
-                    assignee = excluded.assignee
+                    assignee = excluded.assignee,
+                    assignee_id = excluded.assignee_id
                 """,
                 (
                     card["id"],
@@ -120,6 +174,7 @@ def save_card(card: dict):
                     card["description"],
                     card["status"],
                     card.get("assignee"),
+                    card.get("assignee_id"),
                 ),
             )
     finally:
@@ -160,8 +215,8 @@ def update_card(card_id: int, transform):
             # FOR UPDATE locks the row only on PostgreSQL; SQLite relies on
             # the immediate transaction lock above, so the clause is omitted.
             select_sql = (
-                "SELECT id, title, description, status, assignee "
-                "FROM cards WHERE id = ?"
+                "SELECT id, title, description, status, assignee, "
+                "assignee_id FROM cards WHERE id = ?"
             )
 
             if backend != database.SQLITE_BACKEND:
@@ -174,21 +229,31 @@ def update_card(card_id: int, transform):
 
             updated = dict(transform(dict(row)))
 
-            cursor = execute_sql(
-                connection,
-                """
-                UPDATE cards
-                SET title = ?, description = ?, status = ?, assignee = ?
-                WHERE id = ?
-                """,
-                (
-                    updated["title"],
-                    updated["description"],
-                    updated["status"],
-                    updated.get("assignee"),
-                    card_id,
-                ),
-            )
+            try:
+                cursor = execute_sql(
+                    connection,
+                    """
+                    UPDATE cards
+                    SET title = ?, description = ?, status = ?,
+                        assignee = ?, assignee_id = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        updated["title"],
+                        updated["description"],
+                        updated["status"],
+                        updated.get("assignee"),
+                        updated.get("assignee_id"),
+                        card_id,
+                    ),
+                )
+            except Exception as error:
+                # Batch B: the assignee user was deleted after the service
+                # checked existence but before this locked UPDATE committed.
+                # The FK is the authority: roll the transaction back (the
+                # card keeps its previous row exactly) and let the service
+                # map the violation to the same sanitized 422.
+                _check_assignee_fk(error)
     finally:
         connection.close()
 
@@ -228,6 +293,35 @@ def list_cards():
     return load_cards()
 
 
+def list_cards_for_ai_context():
+    """Load the five-column board context for the assistant and PRD paths.
+
+    Deliberately narrower than the API rows: since Batch B, ``cards`` also
+    carries ``assignee_id``, but the assistant's tool schema and the PRD
+    duplicate check consume the historical ``id``/``title``/``description``/
+    ``status``/``assignee`` shape exactly as the dumped ``CardRead`` cache
+    used to provide it. Projecting here keeps the AI input contract stable,
+    avoids sending internal account identifiers into a model prompt, and
+    stops future card columns from leaking into that prompt by accident.
+    """
+
+    connection = database.get_connection()
+
+    try:
+        rows = execute_sql(
+            connection,
+            """
+            SELECT id, title, description, status, assignee
+            FROM cards
+            ORDER BY id
+            """,
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [dict(row) for row in rows]
+
+
 def get_card(card_id: int):
     """Load one persisted card by ID, or return ``None`` when absent.
 
@@ -243,7 +337,7 @@ def get_card(card_id: int):
         row = execute_sql(
             connection,
             """
-            SELECT id, title, description, status, assignee
+            SELECT id, title, description, status, assignee, assignee_id
             FROM cards
             WHERE id = ?
             """,

@@ -568,9 +568,11 @@ async def preview_prd(
             # local mirror is stale. The read opens a database connection, so
             # it runs on the threadpool like every other blocking section.
             # Rows carry the same keys as the previously dumped ``CardRead``
-            # models (id, title, description, status, assignee).
+            # models (id, title, description, status, assignee); the Batch B
+            # ``assignee_id`` column is deliberately not part of the AI
+            # context.
             existing_cards = await run_in_threadpool(
-                card_repository.list_cards
+                card_repository.list_cards_for_ai_context
             )
 
             breakdown = await run_in_threadpool(
@@ -690,8 +692,11 @@ async def assistant_chat(
     # what the assistant answers from and validates proposals against is the
     # committed state, including writes made by other workers. The read opens
     # a database connection, so it runs on the threadpool; the rows carry the
-    # same keys the previously dumped ``CardRead`` models produced.
-    current_cards = await run_in_threadpool(card_repository.list_cards)
+    # same keys the previously dumped ``CardRead`` models produced (the Batch B
+    # ``assignee_id`` column is deliberately kept out of the prompt).
+    current_cards = await run_in_threadpool(
+        card_repository.list_cards_for_ai_context
+    )
 
     try:
         reply, proposal = await run_in_threadpool(

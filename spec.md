@@ -14,9 +14,10 @@ The board lets users create cards, move them through stages, assign an owner, an
 | `title` | string | Required; 1–100 characters. |
 | `description` | string | Optional on create; defaults to `""`; maximum 1000 characters. |
 | `status` | enum | `spec`, `ready`, `in_progress`, `review`, or `done`; new cards start as `spec`. |
-| `assignee` | string or null | Optional; `null` means unassigned; empty or whitespace-only values are rejected. |
+| `assignee` | string or null | Optional; `null` means unassigned; empty or whitespace-only values are rejected. Legacy free-text label, ≤100 characters. |
+| `assignee_id` | integer or null | Optional (Batch B); `null` means no identity-linked assignment; when set, references an existing `users.id` (human or agent), enforced by a foreign key. |
 
-`assignee` is free text and does not reference a user account; cards have no separate owner or creator field. Implemented limits, including the 100-character `assignee` limit, are listed under Current Implemented Behavior.
+`assignee` (free text) and `assignee_id` (identity reference) are mutually exclusive representations: a payload setting both non-null is rejected with `422` (`"Cannot set both 'assignee' and 'assignee_id'"`), setting one clears the other, and each explicit `null` clears only its own representation. Cards still record no creator or owner field. Legacy stored free-text values are never rewritten; `assignee_id` is added alongside them, null on existing rows until someone assigns by identity.
 
 ## Statuses and Transitions
 
@@ -70,7 +71,7 @@ The assistant's **answers are read-only**. It may additionally return a proposed
 - Users are stored server-side; passwords are salted and hashed with scrypt.
 - Login returns an opaque bearer token. Only the token's hash is stored, and tokens expire after 8 hours.
 - Two human roles exist: `admin` and `member`. A third account role, `agent`, was introduced in December 2026 as the identity foundation for coding-agent accounts (Batch A) and given its core transition restrictions (Batch D).
-- Agent accounts authenticate through the same `/auth/login` route as humans and hold no admin rights. An `agent` token is denied `spec → ready` and `review → done` with `403`; every other authenticated surface (card field edits, other legal moves, assignment, comments, assistant, PRD preview) is still member-level — identity-linked assignment and board-UI role handling arrive in later batches, and until that bundle is reviewed, real agent accounts must not be provisioned.
+- Agent accounts authenticate through the same `/auth/login` route as humans and hold no admin rights. An `agent` token is denied `spec → ready` and `review → done` with `403`, and cards can be assigned to agent accounts by id (`assignee_id`). Other surfaces (card field edits, other legal moves, comments, assistant, PRD preview) remain member-level; the board UI's role handling and any agent-touches-only-its-own-cards policy are unresolved later batches, and until that bundle is reviewed, real agent accounts must not be provisioned.
 - The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing, and a bootstrap password shorter than 15 characters is rejected.
 - All card, comment, assistant, and PRD operations require a signed-in user.
 - `member` may list and read cards, create cards, update card fields including status and assignee, add and list comments, use the assistant, and use PRD preview.
@@ -121,12 +122,13 @@ Comment `author` sent in a request body is ignored. The stored author is always 
 - Deleting a card also deletes its comments.
 
 **Assignment**
-- `assignee` may be set when creating a card.
-- `PATCH /cards/{card_id}` can assign, change, or remove the assignee.
-- Sending `"assignee": null` removes the assignment.
-- Blank or whitespace-only assignees return `422`.
-- `assignee` is limited to 100 characters and is currently a free-text label, not a reference to a user account.
-- Cards have no separate owner or creator field. Any authenticated user may edit any card (N-7 decision 1).
+- A card can be assigned two ways, never simultaneously: the legacy `assignee` free-text label, or the identity-linked `assignee_id`.
+- `assignee` may be set when creating a card; it is free text (≤100 characters), not a reference, and blank or whitespace-only values return `422`. This existing behavior is unchanged for clients that keep sending `assignee`.
+- `assignee_id` (Batch B) references an existing `users.id` — a human or an agent account. It must be a positive integer; zero or negative values return `422`. An id that does not reference an existing user returns `422` with `"Assignee does not reference a known user"`; the same sanitized message answers a user deleted in a write race (the database foreign key prevents any dangling reference and never surfaces as `500`).
+- Setting one representation clears the other (switching between legacy text and an identity id is well-defined). A payload that sets both non-null returns `422` with `"Cannot set both 'assignee' and 'assignee_id'"`.
+- `PATCH /cards/{card_id}` can assign, change, or remove either form. Sending `"assignee": null` clears the text label and `"assignee_id": null` clears the identity reference; a `null` clears only its own form.
+- Adding `assignee_id` is backward compatible: existing rows keep their stored `assignee` text with `assignee_id` null, and prior free-text assignment tests are unaffected.
+- Cards have no separate owner or creator field, and no assignment-based edit restriction is enforced (any authenticated user may edit any card, N-7 decision 1). Whether an agent may act only on cards assigned to it remains an open instructor decision (see §19 of `architecture.md`).
 
 ## SQLite Persistence
 
@@ -138,7 +140,7 @@ opt-in live tests against a disposable rehearsal database), but it is not
 activated by default and no production cutover has been performed. The rules
 below describe the SQLite path.
 
-- Data is stored in `cards.db` using the `cards`, `comments`, and `counters` tables.
+- Data is stored in `cards.db` using the `cards`, `comments`, and `counters` tables. Since Batch B, `cards.assignee_id` carries a foreign key to `users.id` (null for unassigned and for legacy free-text assignments).
 - Authentication and quota state use additional `users`, `sessions`, `login_attempts`, and `ai_usage` tables.
 - On startup with SQLite, the schema is initialized and persisted cards and comments are loaded into the application. When PostgreSQL is selected, startup never creates schema: it runs a read-only preflight against the Alembic-managed database and refuses to boot unless the baseline tables and the application's current Alembic revision (`0002_agent_role` as of the agent-role foundation) are present.
 - Card and comment writes are persisted immediately, so data survives backend restarts.
@@ -155,7 +157,7 @@ This section describes how the running application behaves today. It is descript
 - Every card, comment, assistant, and PRD route requires a bearer token; otherwise `401`.
 - `member` can create cards, read all cards, update any card's title, description, status, or assignee, add and list comments on any card, use the assistant, and use PRD preview.
 - `admin` can do everything a member can, and is the only role allowed to delete a card. A member's delete attempt returns `403`.
-- `agent` is an account role added as the identity foundation (Batch A) with the two instructor-required transition denials now enforced server-side (Batch D): `spec → ready` and `review → done` return `403` with `"Agents cannot approve specs or move cards to done"`, write nothing, and audit as one `authz.denied` event with no success `card.updated` event. The check runs inside the single card-update transaction, so a mixed PATCH (status plus other fields) is denied atomically, and a concurrent status change cannot slip a forbidden move past it. The Board Assistant confirmation path reuses the same PATCH route and inherits the gate; `/assistant/chat` itself writes nothing. Remaining limits until later batches: agents keep the member-level surface on all other card operations (no `assignee_id`, no ownership/reassignment policy yet — deferred to Batch B with the instructor), and DELETE stays admin-only. Real agent accounts must not be provisioned until the identity bundle ships.
+- `agent` is an account role added as the identity foundation (Batch A) with the two instructor-required transition denials enforced server-side (Batch D): `spec → ready` and `review → done` return `403` with `"Agents cannot approve specs or move cards to done"`, write nothing, and audit as one `authz.denied` event with no success `card.updated` event. The check runs inside the single card-update transaction, so a mixed PATCH (status plus other fields) is denied atomically, and a concurrent status change cannot slip a forbidden move past it. The Board Assistant confirmation path reuses the same PATCH route and inherits the gate; `/assistant/chat` itself writes nothing. Remaining limits until later batches: agents keep the member-level surface on all other card operations (no ownership/reassignment policy yet — deferred to the instructor with the identity UX work), DELETE stays admin-only, and the board UI has no role-aware assignment yet. Real agent accounts must not be provisioned until the identity bundle ships.
 - No endpoint creates users. The first admin comes from bootstrap environment variables; additional members (and, once restricted enforcement ships, agent accounts) currently require direct database seeding.
 - The frontend hides the delete control for non-admins and repeats the admin check before issuing a delete.
 
@@ -205,6 +207,7 @@ This section describes how the running application behaves today. It is descript
 - `title`: 1–100 characters; whitespace-only or invisible-only titles are rejected.
 - `description`: at most 1000 characters; defaults to `""`.
 - `assignee`: at most 100 characters; `null` allowed; blank, whitespace-only, or invisible-only values rejected.
+- `assignee_id`: positive integer or `null`; unknown user ids rejected with `"Assignee does not reference a known user"`; a payload setting both `assignee` and `assignee_id` non-null rejected with `"Cannot set both 'assignee' and 'assignee_id'"`.
 - `status`: one of the five defined values.
 - Comment `text`: 1–5000 characters; invisible-only text rejected.
 - Assistant `message`: at most 4000 characters.
@@ -225,7 +228,7 @@ These six policies were reviewed against the implementation and confirmed as the
 5. **PRD preview and draft approval.** `/prd/preview` returns draft cards and saves nothing. The frontend lists each draft with a checkbox; the user selects drafts and confirms "Add selected", which sends one `POST /cards` per selected draft as an unassigned `spec` card. There is no editing of drafts before creation. The created description is assembled from the draft's goal, acceptance criteria, dependencies, and source section, then truncated to the 1000-character description limit. After creation, changes use `PATCH /cards/{card_id}` for title, description, status, or assignee, with the usual validation and transition rules.
 6. **Assistant write proposals.** `/assistant/chat` answers are read-only and never write to the database. The assistant may return at most one unsaved `create_card`, `move_card`, or `add_comment` proposal, validated server-side. The proposal is applied only after the user clicks Confirm in the frontend; Confirm calls the normal card or comment endpoint, so authentication, authorization, validation, and transition checks still apply. Cancel discards the proposal, and only one proposal may be pending at a time. Automatic or assistant-initiated writes are not approved.
 
-**Post-N7 change (December 2026, agent identity batches).** The `agent` account role implements the instructor's week-5 next step from the 9 December review ("Add agent accounts (a role that cannot approve or move to `done`) ..."). Batch A added the role and its schema/validation layers; Batch D enforces the "cannot approve or move to `done`" rule server-side (`403` on `spec → ready` and `review → done` for agents, audited, transactional). Neither batch changes decisions 1–6 for human roles: the assignment column remains free text (decision 1 stands until a later batch), no human independent-approval rule was added (the report's open questions remain open), and no registration or user-management endpoint exists (decision 4 stands). Real agent accounts must not be provisioned until the identity bundle (Batches B/C/E) is complete.
+**Post-N7 change (December 2026, agent identity batches).** These batches implement the instructor's week-5 next step from the 9 December review ("Add agent accounts (a role that cannot approve or move to `done`), make the assignee a user or agent ID, and add a `?assignee=` filter for 'My cards'"). Batch A added the role and its schema/validation layers; Batch D enforces the "cannot approve or move to `done`" rule server-side (`403`, audited, transactional); Batch B adds the identity-linked `assignee_id` reference alongside the preserved free-text `assignee` (superseding the free-text-only half of decision 1 exactly as the instructor's next step requires — card ownership, per-card ACLs, and assignment-based edit restrictions remain declined by decision 1 and are not introduced). Not yet delivered: the `?assignee=` filter and "My Cards" view, `/auth/me`, `/users`, and all frontend changes; no human independent-approval rule was added (open instructor questions stand); no registration or user-management endpoint exists (decision 4 stands). Real agent accounts must not be provisioned until the identity bundle is complete.
 
 ## Acceptance Criteria
 
@@ -246,3 +249,4 @@ These six policies were reviewed against the implementation and confirmed as the
 - [ ] Comment authorship is taken from the authenticated user and cannot be set by the request body.
 - [ ] (Batch A foundation) The role set is `admin`, `member`, and `agent` in the SQLite bootstrap DDL, the Alembic migration chain (head `0002_agent_role`), and the data-migration validator; unknown roles are rejected. An `agent` token authenticates but is rejected by `require_admin`, and human card permissions are unchanged. Agent card-transition restrictions were **not** part of that batch and are enforced by Batch D below.
 - [ ] (Batch D enforcement) An `agent` token moving a card `spec → ready` or `review → done` returns `403` with the fixed detail, whether the status arrives alone or mixed with other fields; no card field, status, or ID counter changes; one sanitized `authz.denied` event is logged and no `card.updated` success event is emitted. Illegal/skipped moves stay `409`, missing cards stay `404`, unauthenticated stays `401`, current-status no-ops stay `200`, agents keep `ready → in_progress` and `in_progress → review`, and admins/members can complete the full workflow. The Board Assistant confirmation path cannot bypass the gate.
+- [ ] (Batch B identity assignment) `cards.assignee_id` is a nullable integer with a database-level foreign key to `users.id`, added by Alembic head `0003_assignee_identity` without editing earlier revisions; fresh and migrated schemas match, and upgrade/downgrade preserves all rows and legacy assignee text. `CardCreate`/`CardUpdate`/`CardRead` gained `assignee_id` additively; legacy `assignee` behavior is byte-for-byte unchanged. Setting one representation clears the other; both non-null is `422`; unknown or raced-away ids answer `422` with the sanitized message (never 500); agent accounts are assignable; assistant and PRD AI context rows keep the previous five-key shape.

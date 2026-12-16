@@ -5,11 +5,13 @@ A REST API for managing task cards, developed with FastAPI and Pydantic.
 
 ## Features
 
-- Authenticated access with `admin` and `member` roles
+- Authenticated access with `admin`, `member`, and `agent` roles (agent
+  transition rules enforced; see "Creating members and agents")
 - Create new cards
 - List existing cards
 - Retrieve a card by ID
-- Update card details, status, and assignee
+- Update card details, status, and assignee (free-text label or
+  identity-linked `assignee_id`)
 - Delete cards (admin only)
 - Add and list card comments
 - Validate incoming requests
@@ -42,8 +44,8 @@ test suites against a disposable rehearsal database, while SQLite remains
 the default backend and no production cutover has been performed or
 approved. When `DATABASE_URL` selects PostgreSQL, startup first runs a
 read-only preflight that verifies connectivity, the baseline tables and
-the application's current Alembic revision (`0002_agent_role`), and refuses
-to boot otherwise.
+the application's current Alembic revision (`0003_assignee_identity`), and
+refuses to boot otherwise.
 Online PostgreSQL Alembic migrations remain disabled, so the baseline
 schema is prepared from reviewed offline SQL applied manually. An
 explicitly invoked SQLite → PostgreSQL data migration command
@@ -153,16 +155,27 @@ and revokes the one presented; a missing, invalid, or expired token returns
 > **Agent enforcement is partial by design; still do not provision real
 > agent accounts.** The 9 December review's core rule — an agent token must
 > not approve a spec (`spec → ready`) or move a card to Done
-> (`review → done`) — is now enforced server-side on `PATCH /cards/{id}`
+> (`review → done`) — is enforced server-side on `PATCH /cards/{id}`
 > (Batch D: the attempt returns `403`, writes nothing, and is audited as
 > one `authz.denied` event; the Board Assistant confirmation path uses the
-> same route and cannot bypass it). **Remaining limits until the later
-> batches:** agents still hold the ordinary member-level surface on every
-> card (field edits, assignment, comments, assistant, PRD), because
-> identity-linked assignment (`assignee_id`) and the board UI's role
-> handling ship in Batches B/E. The enforcement foundation is complete but
-> the identity bundle is not, so real agent credentials must stay unissued
-> outside isolated tests until the full bundle is reviewed.
+> same route and cannot bypass it). Batch B added identity-linked
+> assignment: `assignee_id` references a real `admin`/`member`/`agent`
+> account (validated, database-enforced FK) while the legacy free-text
+> `assignee` keeps working unchanged. **Remaining limits:** the board UI
+> still assigns free text until the Vue/My-Cards batch, and agents keep
+> the member-level surface on other cards — whether an agent may touch
+> only cards assigned to it is an open instructor decision (deferred with
+> the identity UX work). Real agent credentials must therefore stay
+> unissued outside isolated tests until the full bundle is reviewed.
+
+Cards accept two mutually exclusive assignment forms: the legacy
+`assignee` free-text label and the identity-linked `assignee_id` (an
+existing user's numeric ID, human or agent). Setting one clears the other;
+sending both non-null in one request returns `422`; `"assignee": null` or
+`"assignee_id": null` clears the respective form; an unknown `assignee_id`
+returns `422` with `"Assignee does not reference a known user"`. Stored
+free-text assignments are never rewritten. There is still no
+`GET /cards?assignee=` filter or "My Cards" view (later batch).
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
@@ -201,12 +214,14 @@ receives `403` and changes nothing when it attempts `spec → ready` or
 the person who moved a card may also approve it is an open instructor
 decision.
 
-New SQLite databases bootstrap the three-role constraint automatically.
-Databases created before the agent-role change keep the old two-role
-constraint (the bootstrap uses `CREATE TABLE IF NOT EXISTS`), so an operator
-must bring them to the `0002_agent_role` Alembic revision before an `agent`
-row can be stored. There is no automatic startup migration; see
-[SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+New SQLite databases bootstrap the three-role constraint and the
+`cards.assignee_id` column automatically. Databases created before the
+Batch A/B changes keep the old schema (the bootstrap uses `CREATE TABLE IF
+NOT EXISTS`), so an operator must bring them to the current head
+`0003_assignee_identity` before running this build: agent rows need the
+`0002_agent_role` constraint, and card reads require the
+`0003_assignee_identity` column. There is no automatic startup migration;
+see [SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
 for the reviewed Alembic workflow.
 
 ## Endpoints
@@ -224,7 +239,7 @@ bearer token.
 | GET | `/cards` | List cards |
 | POST | `/cards` | Create a card (always starts as `spec`) |
 | GET | `/cards/{card_id}` | Retrieve a card |
-| PATCH | `/cards/{card_id}` | Update card fields, status, or assignee |
+| PATCH | `/cards/{card_id}` | Update card fields, status, or assignment (`assignee` text or `assignee_id`; mutually exclusive) |
 | DELETE | `/cards/{card_id}` | Delete a card and its comments (admin only) |
 | POST | `/cards/{card_id}/comments` | Add a comment |
 | GET | `/cards/{card_id}/comments` | List a card's comments |

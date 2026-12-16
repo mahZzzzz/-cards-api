@@ -49,9 +49,10 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # tests/test_postgres_preflight.py pins both to their authoritative sources so
 # a future migration cannot drift silently.
 # Batch A advanced the head to 0002_agent_role (users.role CHECK accepts
-# 'agent'): a PostgreSQL target must have the reviewed 0002 offline SQL
-# applied before this build will boot against it.
-POSTGRES_BASELINE_REVISION = "0002_agent_role"
+# 'agent'); Batch B advanced it to 0003_assignee_identity (cards.assignee_id
+# FK to users.id). A PostgreSQL target must have the reviewed offline SQL
+# through head applied before this build will boot against it.
+POSTGRES_BASELINE_REVISION = "0003_assignee_identity"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
@@ -618,7 +619,8 @@ def initialize_database():
                     title TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'spec',
-                    assignee TEXT
+                    assignee TEXT,
+                    assignee_id INTEGER REFERENCES users(id)
                 )
             """)
 

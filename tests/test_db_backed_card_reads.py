@@ -134,13 +134,15 @@ def test_card_read_endpoints_serve_the_persisted_rows(admin_client):
     single = admin_client.get(f"/cards/{card_id}")
 
     assert single.status_code == 200
-    # The CardRead response shape is unchanged.
+    # The CardRead response shape (Batch B adds assignee_id additively;
+    # the legacy assignee field and every prior key are preserved).
     assert single.json() == {
         "id": card_id,
         "title": "Renamed elsewhere",
         "description": "Stored",
         "status": "spec",
         "assignee": None,
+        "assignee_id": None,
     }
 
     listing = admin_client.get("/cards")
