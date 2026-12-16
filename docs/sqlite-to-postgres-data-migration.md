@@ -15,13 +15,15 @@
 ## What this migration copies
 
 The command copies every persisted application table into a fresh PostgreSQL
-schema created by the Alembic baseline (`0001_initial`):
+schema created by the Alembic chain (baseline `0001_initial`,
+`0002_agent_role` widening `users.role` to accept `agent`, and
+`0003_assignee_identity` adding the `cards.assignee_id` user FK):
 
 | Table | Preserved data |
 |---|---|
 | `users` | IDs, usernames, scrypt password hashes, roles, `created_at` |
 | `sessions` | token hashes, user IDs, expiry timestamps |
-| `cards` | IDs, titles, descriptions, statuses, assignees |
+| `cards` | IDs, titles, descriptions, statuses, free-text assignees, and `assignee_id` references |
 | `comments` | IDs, card IDs, authors, text |
 | `counters` | `next_card_id`, `next_comment_id` and any other counter rows |
 | `login_attempts` | attempt keys, failure counts, windows, lock timestamps |
@@ -36,8 +38,9 @@ timestamps, rehash passwords, rotate sessions or reset counters.
 1. **A verified source backup.** Never point `--source` at the live
    `cards.db`. The command refuses the project's real `cards.db` by path and
    opens every accepted source with SQLite `mode=ro` plus `PRAGMA query_only`.
-2. **An empty PostgreSQL target** prepared by the Alembic baseline. The
-   command checks `alembic_version` is exactly `0001_initial`, checks every
+2. **An empty PostgreSQL target** prepared by the Alembic chain through the
+   application's head revision. The
+   command checks `alembic_version` is exactly `0003_assignee_identity`, checks every
    table and column, and refuses any target table containing rows.
 3. **The psycopg driver** when a real target is used. It is pinned in
    `requirements.txt` (`psycopg[binary]==3.3.10`), so installing the project
@@ -58,7 +61,8 @@ alembic -x db_url=postgresql+psycopg://user@host/cards upgrade head --sql
 # Review the SQL, then apply it to the empty target with psql.
 ```
 
-Verify the target reports `0001_initial` before migrating.
+Verify the target reports `0003_assignee_identity` (the current head) before
+migrating.
 
 ## Commands
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 import database
-from app.models import LoginRequest, TokenResponse
+from app.models import LoginRequest, MeResponse, TokenResponse
 from app.security_logging import log_security_event
 
 
@@ -519,6 +519,21 @@ def login(credentials: LoginRequest, request: Request):
         username=user["username"],
         role=user["role"],
     )
+
+
+@router.get("/auth/me", response_model=MeResponse)
+def me(user: dict = Depends(get_current_user)):
+    """Return the identity bound to the presented bearer token.
+
+    Batch C: the board frontend needs the caller's numeric user id to run
+    the "My Cards" filter (GET /cards?assignee=<id>) without inventing a
+    user-management endpoint. The payload is derived entirely from the
+    server-side session (tokens are opaque and server-stored, so the
+    client cannot assert an identity); no user list or profile data is
+    exposed, keeping this narrower than the still-unapproved GET /users.
+    """
+
+    return user
 
 
 @router.post("/auth/logout", status_code=204)

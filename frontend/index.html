@@ -9,7 +9,7 @@
         content="width=device-width, initial-scale=1.0"
     >
     <title>Cards Board</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2">
 </head>
 
 <body>
@@ -68,6 +68,11 @@
         <div class="session-bar">
 
             <span id="session-user"></span>
+
+            <label class="my-cards-control" for="my-cards-toggle">
+                <input type="checkbox" id="my-cards-toggle">
+                <span>My Cards</span>
+            </label>
 
             <button
                 type="button"
@@ -222,6 +227,16 @@
         </section>
 
 
+        <!-- E2: filter indication + empty/error state. Rendered via
+             textContent only; announced politely. Kept OUTSIDE the grid. -->
+        <p
+            id="board-filter-status"
+            class="board-filter-status"
+            role="status"
+            aria-live="polite"
+            hidden
+        ></p>
+
         <!-- Kanban Board -->
         <section class="board">
 
@@ -349,8 +364,16 @@
                     </span>
                 </p>
 
+                <!-- E3: one representation at a time. The backend enforces
+                     the same rule (Batch B); this UI mirrors it so a mixed
+                     submission never leaves the browser. -->
+                <p class="assignment-hint">
+                    Use one form at a time: a free-text name or a
+                    numeric account ID. Setting one clears the other.
+                </p>
+
                 <label for="assignee-input">
-                    Assign to:
+                    Assign by name (free text):
                 </label>
 
                 <input
@@ -361,11 +384,39 @@
                     maxlength="100"
                 >
 
+                <label for="assignee-id-input">
+                    Assign by account ID:
+                </label>
+
+                <input
+                    type="number"
+                    id="assignee-id-input"
+                    min="1"
+                    step="1"
+                    placeholder="Account ID, e.g. 4"
+                >
+
+                <p
+                    id="assignment-error"
+                    class="assignment-error"
+                    role="alert"
+                    aria-live="assertive"
+                    hidden
+                ></p>
+
                 <button
                     type="button"
                     id="save-assignee-btn"
                 >
                     Save Assignment
+                </button>
+
+                <button
+                    type="button"
+                    id="assign-me-btn"
+                    class="secondary"
+                >
+                    Assign to me
                 </button>
 
                 <button
@@ -506,7 +557,11 @@
 
 
     <!-- Frontend JavaScript -->
-    <script src="app.js?v=3"></script>
+    <!-- ui-logic.js loads first: it is the tested pure helper layer
+         (CardsUi) that app.js uses for session validation, identity
+         hydration from GET /auth/me, and sanitized error details. -->
+    <script src="ui-logic.js?v=4"></script>
+    <script src="app.js?v=7"></script>
 
 </body>
 </html>

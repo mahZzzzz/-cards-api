@@ -328,10 +328,18 @@ def _verify_target(
                 keys.add(key)
 
                 for reference in spec.references:
+                    reference_value = row[spec.index_of(reference.column)]
+
+                    # A null in a nullable reference (Batch B cards.assignee_id)
+                    # means "unassigned", not "orphaned"; a null in a NOT NULL
+                    # reference was already rejected by validate_row above.
+                    if reference_value is None:
+                        continue
+
                     reference_values.setdefault(
                         (spec.name, reference.column),
                         set(),
-                    ).add(row[spec.index_of(reference.column)])
+                    ).add(reference_value)
 
                 if spec.name == "counters":
                     target_counters[row[0]] = row[1]

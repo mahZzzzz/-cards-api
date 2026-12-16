@@ -30,6 +30,47 @@ header p {
     color: #718096;
 }
 
+/* E2: My Cards toggle in the session bar */
+.my-cards-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-left: 16px;
+    padding: 6px 12px;
+    border: 1px solid #e5e9f1;
+    border-radius: 9px;
+    background: #f4f6fb;
+    color: #243047;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+}
+
+.my-cards-control input {
+    accent-color: #635bdb;
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+}
+
+.my-cards-control:hover {
+    border-color: #635bdb;
+}
+
+/* E2: filter indication / empty / error line above the board */
+.board-filter-status {
+    width: 100%;
+    margin: 0 0 14px;
+    padding: 8px 14px;
+    border-radius: 9px;
+    background: #eef1fb;
+    border: 1px solid #d8ddf3;
+    color: #4a5578;
+    font-size: 14px;
+    font-weight: 600;
+}
+
 button {
     border: none;
     border-radius: 9px;
@@ -255,6 +296,25 @@ main {
 .comments-section button {
     margin-top: 10px;
     margin-right: 8px;
+}
+
+/* E3: guidance and inline assignment errors (textContent only). */
+.assignment-hint {
+    margin: 6px 0 10px;
+    color: #718096;
+    font-size: 13px;
+}
+
+.assignment-error {
+    margin: 10px 0 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: #fdecec;
+    border: 1px solid #f3c6c6;
+    color: #9b2c2c;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
 }
 
 .comment-item {

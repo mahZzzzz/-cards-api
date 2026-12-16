@@ -5,11 +5,13 @@ A REST API for managing task cards, developed with FastAPI and Pydantic.
 
 ## Features
 
-- Authenticated access with `admin` and `member` roles
+- Authenticated access with `admin`, `member`, and `agent` roles (agent
+  transition rules enforced; see "Creating members and agents")
 - Create new cards
 - List existing cards
 - Retrieve a card by ID
-- Update card details, status, and assignee
+- Update card details, status, and assignee (free-text label or
+  identity-linked `assignee_id`)
 - Delete cards (admin only)
 - Add and list card comments
 - Validate incoming requests
@@ -42,7 +44,8 @@ test suites against a disposable rehearsal database, while SQLite remains
 the default backend and no production cutover has been performed or
 approved. When `DATABASE_URL` selects PostgreSQL, startup first runs a
 read-only preflight that verifies connectivity, the baseline tables and
-the `0001_initial` Alembic revision, and refuses to boot otherwise.
+the application's current Alembic revision (`0003_assignee_identity`), and
+refuses to boot otherwise.
 Online PostgreSQL Alembic migrations remain disabled, so the baseline
 schema is prepared from reviewed offline SQL applied manually. An
 explicitly invoked SQLite → PostgreSQL data migration command
@@ -97,8 +100,10 @@ whether a request arrived over HTTPS.
 
 ## Authentication and onboarding
 
-The API uses server-side users with two roles, `admin` and `member`, and
-opaque bearer tokens.
+The API uses server-side users with roles and opaque bearer tokens. Human
+roles are `admin` and `member`; an `agent` account role exists for coding
+agents and is denied the `spec → ready` approval and the `review → done`
+completion (see "Creating members and agents" below).
 
 ### Bootstrap admin
 
@@ -145,7 +150,47 @@ a bearer token — including `POST /auth/logout`, which needs a valid token
 and revokes the one presented; a missing, invalid, or expired token returns
 `401`.
 
-### Creating members (operator only)
+### Creating members and agents (operator only)
+
+> **Agent enforcement is partial by design; still do not provision real
+> agent accounts.** The 9 December review's core rule — an agent token must
+> not approve a spec (`spec → ready`) or move a card to Done
+> (`review → done`) — is enforced server-side on `PATCH /cards/{id}`
+> (Batch D: the attempt returns `403`, writes nothing, and is audited as
+> one `authz.denied` event; the Board Assistant confirmation path uses the
+> same route and cannot bypass it). Batch B added identity-linked
+> assignment: `assignee_id` references a real `admin`/`member`/`agent`
+> account (validated, database-enforced FK) while the legacy free-text
+> `assignee` keeps working unchanged. **E1–E4 (frontend) are done:** the UI
+> accepts `admin`/`member`/`agent` sessions, resolves the authoritative
+> identity from `GET /auth/me`, filters the board with the "My Cards"
+> toggle, assigns by numeric account ID or "Assign to me" alongside the
+> preserved free-text name field, and hides the Next Stage action on the
+> moves Batch D denies agents (`spec → ready`, `review → done`) while
+> keeping the working moves. **These UI rules are informational only —
+> the server enforces them for every client.** **Remaining limits:** no
+> username picker or `GET /users` directory (IDs are typed or taken from
+> your own verified session), and whether an agent may act only on cards
+> assigned to it is still an open instructor decision — the UI makes no
+> such claim. Real agent credentials must therefore stay unissued outside
+> isolated tests until the bundle is reviewed and a browser acceptance
+> pass is recorded.
+
+Cards accept two mutually exclusive assignment forms: the legacy
+`assignee` free-text label and the identity-linked `assignee_id` (an
+existing user's numeric ID, human or agent). Setting one clears the other;
+sending both non-null in one request returns `422`; `"assignee": null` or
+`"assignee_id": null` clears the respective form; an unknown `assignee_id`
+returns `422` with `"Assignee does not reference a known user"`. Stored
+free-text assignments are never rewritten. `GET /cards?assignee=<user id>`
+filters the board to the cards assigned to that account by identity
+(the instructor's "My cards" filter: a query parameter, not a separate
+list); unknown ids return an empty list. `GET /auth/me` returns the calling
+token's `{id, username, role}` so a client can run its own My-Cards filter
+without a user-management endpoint. The UI uses `/auth/me` for a
+trustworthy identity, the "My Cards" toggle for filtering, and (since E3)
+an account-ID field plus "Assign to me" for identity-linked assignment; a
+username picker remains blocked on the open `GET /users` decision.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
@@ -163,20 +208,36 @@ database.initialize_database()
 database.create_user(
     username="replace-with-username",
     password_hash=hash_password("replace-with-a-strong-password"),
-    role="member",
+    role="member",  # "admin", "member", or "agent" (agent: see the warning above)
     created_at=datetime.now(timezone.utc).isoformat(),
 )
 ```
 
-`database.create_user(username, password_hash, role, created_at)` accepts only
-`admin` or `member` for the role, and usernames are unique. This procedure
-needs host and shell access, which is equivalent to administrative access.
-There is no self-service password reset; an operator with database access can
-replace a stored hash with
+`database.create_user(username, password_hash, role, created_at)` accepts
+`admin`, `member`, or `agent` for the role, and usernames are unique. This
+procedure needs host and shell access, which is equivalent to administrative
+access. There is no self-service password reset; an operator with database
+access can replace a stored hash with
 `database.update_user_password_hash(user_id, password_hash)`.
 
 Members may create, read, update, move, assign, and comment on any card. Only
-admins may delete a card; a member's delete attempt returns `403`.
+admins may delete a card; a member's or an agent's delete attempt returns
+`403`. Agents are not granted admin rights. An `agent` may move a card
+`ready → in_progress` and `in_progress → review` (the doing-work steps) but
+receives `403` and changes nothing when it attempts `spec → ready` or
+`review → done`. No approval restriction is imposed on human roles: whether
+the person who moved a card may also approve it is an open instructor
+decision.
+
+New SQLite databases bootstrap the three-role constraint and the
+`cards.assignee_id` column automatically. Databases created before the
+Batch A/B changes keep the old schema (the bootstrap uses `CREATE TABLE IF
+NOT EXISTS`), so an operator must bring them to the current head
+`0003_assignee_identity` before running this build: agent rows need the
+`0002_agent_role` constraint, and card reads require the
+`0003_assignee_identity` column. There is no automatic startup migration;
+see [SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+for the reviewed Alembic workflow.
 
 ## Endpoints
 
@@ -189,11 +250,12 @@ bearer token.
 | GET | `/` | Running message |
 | GET | `/health` | Health check |
 | POST | `/auth/login` | Exchange username and password for a bearer token |
+| GET | `/auth/me` | Return the caller's `{id, username, role}` from the bearer session |
 | POST | `/auth/logout` | Revoke the current bearer token |
-| GET | `/cards` | List cards |
+| GET | `/cards` | List cards; optional `?assignee=<user id>` filters by identity-linked assignment (My Cards) |
 | POST | `/cards` | Create a card (always starts as `spec`) |
 | GET | `/cards/{card_id}` | Retrieve a card |
-| PATCH | `/cards/{card_id}` | Update card fields, status, or assignee |
+| PATCH | `/cards/{card_id}` | Update card fields, status, or assignment (`assignee` text or `assignee_id`; mutually exclusive) |
 | DELETE | `/cards/{card_id}` | Delete a card and its comments (admin only) |
 | POST | `/cards/{card_id}/comments` | Add a comment |
 | GET | `/cards/{card_id}/comments` | List a card's comments |
@@ -207,7 +269,8 @@ bearer token.
 - 204: Deleted or logged out; no content
 - 400: Uploaded file is not a PDF or is not a valid PDF
 - 401: Missing, invalid, or expired bearer token
-- 403: Authenticated user lacks the required role (card deletion requires `admin`)
+- 403: Authenticated user lacks the required role (card deletion requires
+  `admin`; an `agent` attempting `spec → ready` or `review → done` is denied)
 - 404: Card not found
 - 409: Illegal status transition
 - 413: Upload exceeds the size, page, or extracted-text limit

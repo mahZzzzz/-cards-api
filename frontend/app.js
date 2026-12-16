@@ -14,25 +14,61 @@ const appMain = document.getElementById("app-main");
 const sessionUser = document.getElementById("session-user");
 const logoutButton = document.getElementById("logout-btn");
 
+// E2: My Cards toggle state. In-memory only (never persisted), OFF by
+// default, and reset whenever a different identity signs in or the user
+// logs out. The checkbox + status region live in index.html.
+const myCardsToggle = document.getElementById("my-cards-toggle");
+const boardFilterStatus = document.getElementById("board-filter-status");
+let myCardsEnabled = false;
+let boardFilterError = "";
+
+function resetMyCards() {
+    myCardsEnabled = false;
+    boardFilterError = "";
+
+    if (myCardsToggle) {
+        myCardsToggle.checked = false;
+    }
+
+    if (boardFilterStatus) {
+        boardFilterStatus.textContent = "";
+        boardFilterStatus.hidden = true;
+    }
+}
+
+function updateBoardFilterStatus(plan, count) {
+    if (!boardFilterStatus) {
+        return;
+    }
+
+    // A one-shot error (e.g. identity lost while toggling) wins over the
+    // normal status line for exactly one render, then clears.
+    const message = boardFilterError || CardsUi.boardStatusMessage(plan, count);
+    boardFilterError = "";
+
+    if (message) {
+        boardFilterStatus.textContent = message;
+        boardFilterStatus.hidden = false;
+    } else {
+        boardFilterStatus.textContent = "";
+        boardFilterStatus.hidden = true;
+    }
+}
+
 function readSession() {
     try {
         const raw = sessionStorage.getItem(SESSION_KEY);
 
-        if (!raw) return null;
-
-        const session = JSON.parse(raw);
-
-        if (
-            !session ||
-            typeof session.token !== "string" ||
-            !session.token ||
-            typeof session.username !== "string" ||
-            (session.role !== "admin" && session.role !== "member")
-        ) {
+        if (!raw) {
             return null;
         }
 
-        return session;
+        // Batch E1: validation now lives in the tested pure helper. The
+        // agent role is accepted alongside admin/member, sessions stored
+        // before the numeric id existed stay valid, and a malformed stored
+        // id is dropped instead of logging the user out (it is re-hydrated
+        // from /auth/me).
+        return CardsUi.normalizeSession(JSON.parse(raw));
 
     } catch (_) {
         return null;
@@ -122,8 +158,21 @@ async function apiFetch(path, options = {}) {
     }
 
     if (response.status === 403) {
+        // Batch E1: show the server's sanitized denial reason when it
+        // provides one (for example "Agents cannot approve specs or move
+        // cards to done", "Admin privileges required"), falling back to the
+        // old generic message for any generic/empty body. The text is
+        // control-character-stripped and length-bounded by the tested
+        // helper, and callers surface it only via alert/textContent, so no
+        // markup is ever interpreted. The backend still enforces every
+        // rule; this only reports its decision truthfully.
+        const detail = await readApiError(response);
+
         const error = new Error(
-            "You do not have permission to perform this action."
+            CardsUi.sanitizeDetail(
+                detail,
+                "You do not have permission to perform this action."
+            )
         );
         error.status = 403;
         throw error;
@@ -132,10 +181,72 @@ async function apiFetch(path, options = {}) {
     return response;
 }
 
+
+// Batch E1: the server session is the single source of truth for who the
+// caller is. /auth/me is fetched after a fresh login and whenever a stored
+// session predates the numeric id; the merged identity replaces any stale
+// local username/role, the token is never replaced, and a non-401 failure
+// simply leaves the stored session intact for a retry on next startup.
+// A 401 routes through apiFetch's existing unauthorized flow and aborts.
+async function hydrateIdentity(session) {
+    if (!CardsUi.meHydrationNeeded(session)) {
+        return session;
+    }
+
+    try {
+        const response = await apiFetch("/auth/me");
+
+        if (!response.ok) {
+            return session;
+        }
+
+        const updated = CardsUi.applyMeIdentity(session, await response.json());
+
+        if (updated) {
+            saveSession(updated);
+            showApp(updated);
+            return updated;
+        }
+
+        return session;
+
+    } catch (error) {
+        if (error && error.status === 401) {
+            return null;
+        }
+
+        return session;
+    }
+}
+
 // Get cards from the FastAPI backend
 async function loadCards() {
+    // E2: one central, filter-aware refresh. Every existing flow (create,
+    // edit, comment, delete, PRD, assistant, next-stage) calls loadCards()
+    // unchanged and automatically keeps honoring the current My Cards state.
+    const plan = CardsUi.myCardsRequestPlan(readSession(), myCardsEnabled);
+
+    // Requirement 9: if My Cards is claimed active but the verified identity
+    // is unavailable, never show the full board AS IF it were filtered. The
+    // toggle is reverted (it no longer claims My Cards), an explicit error is
+    // surfaced once, and the honest unfiltered board is refreshed underneath.
+    if (plan.mode === "unavailable") {
+        myCardsEnabled = false;
+
+        if (myCardsToggle) {
+            myCardsToggle.checked = false;
+        }
+
+        boardFilterError = CardsUi.boardStatusMessage(
+            { mode: "unavailable" },
+            0
+        );
+
+        return loadCards();
+    }
+
     try {
-        const response = await apiFetch("/cards");
+        const response = await apiFetch(plan.path);
 
         if (!response.ok) {
             throw new Error(`HTTP error: ${response.status}`);
@@ -179,10 +290,43 @@ async function loadCards() {
             column.appendChild(cardElement);
         });
 
+        updateBoardFilterStatus(plan, cards.length);
+
     } catch (error) {
         console.error("Failed to load cards:", error);
         handleApiError(error, "Could not connect to the Cards API.");
     }
+}
+
+async function setMyCards(enabled) {
+    myCardsEnabled = Boolean(enabled);
+
+    // Only fetch the verified identity lazily when My Cards is turned on and
+    // the stored session still lacks a server-derived id.
+    if (myCardsEnabled) {
+        let session = readSession();
+
+        if (session && CardsUi.meHydrationNeeded(session)) {
+            session = await hydrateIdentity(session);
+
+            if (!session) {
+                // 401 during hydration: apiFetch already routed to login.
+                myCardsEnabled = false;
+
+                if (myCardsToggle) {
+                    myCardsToggle.checked = false;
+                }
+            }
+        }
+    }
+
+    await loadCards();
+}
+
+if (myCardsToggle) {
+    myCardsToggle.addEventListener("change", () => {
+        setMyCards(myCardsToggle.checked);
+    });
 }
 
 // Cards are loaded after authentication succeeds (see startApp).
@@ -249,6 +393,15 @@ cardForm.addEventListener("submit", async (event) => {
 const detailsModal = document.getElementById("details-modal");
 const closeDetailsButton = document.getElementById("close-details-btn");
 
+// E3: identity-based assignment controls.
+const assigneeInput = document.getElementById("assignee-input");
+const assigneeIdInput = document.getElementById("assignee-id-input");
+const saveAssigneeButton = document.getElementById("save-assignee-btn");
+const assignMeButton = document.getElementById("assign-me-btn");
+const removeAssigneeButton = document.getElementById("remove-assignee-btn");
+const assignmentError = document.getElementById("assignment-error");
+let detailsCard = null;
+
 // Load and display one card's details
 async function showCardDetails(cardId) {
     try {
@@ -260,6 +413,7 @@ async function showCardDetails(cardId) {
 
         const card = await response.json();
         detailsModal.dataset.cardId = card.id;
+        detailsCard = card;
 
         document.getElementById("detail-id").textContent = card.id;
 
@@ -273,15 +427,39 @@ async function showCardDetails(cardId) {
         document.getElementById("detail-status").textContent =
             card.status.replaceAll("_", " ");
 
-            
+        // E4: reflect the server-side Batch D agent rules in this modal.
+        // Visibility is information only - the backend stays authoritative,
+        // and any forbidden request still renders the sanitized 403 detail.
+        const viewerRole = (readSession() || {}).role;
+        const stageDecision = CardsUi.nextStageAction(viewerRole, card.status);
+
+        nextStageButton.hidden = !stageDecision.visible;
+
+        if (stageDecision.message) {
+            nextStageButton.title = stageDecision.message;
+        } else {
+            nextStageButton.removeAttribute("title");
+        }
+
+        // E3: identity-linked rows show as "Account #N" (never an invented
+        // name); legacy rows show the stored free text exactly. The verified
+        // viewer id (only ever from /auth/me) adds a "(you)" marker.
+        const verifiedId = (readSession() || {}).id;
+
         document.getElementById("detail-assignee").textContent =
-            card.assignee || "Unassigned";
+            CardsUi.assignmentDisplay(card, verifiedId);
 
-        document.getElementById("assignee-input").value =
-            card.assignee || "";
+        // Reflect each representation independently so a stale field cannot
+        // be submitted alongside the active one.
+        assigneeInput.value = card.assignee || "";
+        assigneeIdInput.value =
+            card.assignee_id === null || card.assignee_id === undefined
+                ? ""
+                : String(card.assignee_id);
 
+        clearAssignmentError();
 
-            await loadComments(card.id);
+        await loadComments(card.id);
         detailsModal.hidden = false;
 
     } catch (error) {
@@ -291,102 +469,160 @@ async function showCardDetails(cardId) {
 }
 
 
-const saveAssigneeButton = document.getElementById("save-assignee-btn");
+// E3: assignment PATCH plumbing shared by Save / Assign to me / Remove.
+// The tested CardsUi planners decide the single-representation payload;
+// this layer only executes the request, surfaces the backend's sanitized
+// validation error inline (without mutating the card UI on failure), and
+// refreshes through the E2 filter-aware loadCards() on success.
+function showAssignmentError(message) {
+    if (assignmentError) {
+        assignmentError.textContent = message;
+        assignmentError.hidden = false;
+    }
+}
 
-saveAssigneeButton.addEventListener("click", async () => {
-    const cardId = detailsModal.dataset.cardId;
-    const assignee = document.getElementById("assignee-input").value.trim();
+function clearAssignmentError() {
+    if (assignmentError) {
+        assignmentError.textContent = "";
+        assignmentError.hidden = true;
+    }
+}
 
-    if (!assignee) {
-        alert("Please enter a valid assignee name.");
+async function applyAssignmentPatch(cardId, payload) {
+    const response = await apiFetch(`/cards/${cardId}`, {
+        method: "PATCH",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+        // 422 (unknown account id, validation) or any other non-OK: read
+        // the server's sanitized detail instead of a bare status string,
+        // so the user learns exactly what was rejected. Nothing local was
+        // changed; the caller keeps the modal inputs as they were.
+        const detail = await readApiError(response);
+
+        const error = new Error(
+            CardsUi.sanitizeDetail(detail, "The assignment was not saved.")
+        );
+        error.status = response.status;
+        throw error;
+    }
+
+    return response.json();
+}
+
+async function runAssignmentPlan(plan) {
+    if (!plan.payload) {
+        // conflict / invalid-id / noop / unavailable: explicit local
+        // feedback, no request, no card mutation.
+        showAssignmentError(plan.message);
         return;
     }
 
-    try {
-        const response = await apiFetch(`/cards/${cardId}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ assignee })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error: ${response.status}`);
-        }
-
-        await showCardDetails(cardId);
-        await loadCards();
-
-    } catch (error) {
-        console.error("Failed to assign card:", error);
-        handleApiError(error, "Could not save the assignment.");
-    }
-});
-
-
-const removeAssigneeButton = document.getElementById("remove-assignee-btn");
-
-removeAssigneeButton.addEventListener("click", async () => {
     const cardId = detailsModal.dataset.cardId;
 
     try {
-        const response = await apiFetch(`/cards/${cardId}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ assignee: null })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error: ${response.status}`);
-        }
-
+        await applyAssignmentPatch(cardId, plan.payload);
+        clearAssignmentError();
         await showCardDetails(cardId);
         await loadCards();
 
     } catch (error) {
-        console.error("Failed to remove assignee:", error);
-        handleApiError(error, "Could not remove the assignment.");
+        console.error("Failed to update assignment:", error);
+
+        if (error.status === 401) {
+            // apiFetch already routed the expired session to the login
+            // screen; adding an inline message is pointless there.
+            return;
+        }
+
+        // 403/404/409/422 and network failures: inline, sanitized, and the
+        // board/modal state is deliberately left untouched (requirement 12).
+        showAssignmentError(error.message);
     }
+}
+
+saveAssigneeButton.addEventListener("click", () => {
+    runAssignmentPlan(
+        CardsUi.assignmentSavePlan({
+            text: assigneeInput.value,
+            accountIdRaw: assigneeIdInput.value,
+            // E3: baseline = values pre-filled when the modal opened, so a
+            // stored legacy name never blocks switching to an account id
+            // (and vice versa) unless the user edited both fields.
+            originalText: detailsCard ? detailsCard.assignee || "" : "",
+            originalAccountId: detailsCard ? detailsCard.assignee_id : null,
+        })
+    );
+});
+
+assignMeButton.addEventListener("click", async () => {
+    // The id may only come from the /auth/me-verified session (E1/E2 rule).
+    let session = readSession();
+
+    if (session && CardsUi.meHydrationNeeded(session)) {
+        session = await hydrateIdentity(session);
+    }
+
+    runAssignmentPlan(
+        CardsUi.assignToMePlan(session ? session.id : null)
+    );
+});
+
+removeAssigneeButton.addEventListener("click", () => {
+    runAssignmentPlan(CardsUi.assignmentClearPlan(detailsCard));
 });
 
 
 // Close details window
 closeDetailsButton.addEventListener("click", () => {
     detailsModal.hidden = true;
+    detailsCard = null;
 });
 
 
 const nextStageButton = document.getElementById("next-stage-btn");
-
-const stages = [
-    "spec",
-    "ready",
-    "in_progress",
-    "review",
-    "done"
-];
 
 nextStageButton.addEventListener("click", async () => {
     const cardId = detailsModal.dataset.cardId;
 
     if (!cardId) return;
 
-    const currentStatus = document
-        .getElementById("detail-status")
-        .textContent
-        .replaceAll(" ", "_");
+    // E4: prefer the card object loaded when the modal opened; fall back to
+    // the rendered text only if it is somehow unavailable.
+    const currentStatus = detailsCard
+        ? detailsCard.status
+        : document
+            .getElementById("detail-status")
+            .textContent
+            .replaceAll(" ", "_");
 
-    const currentIndex = stages.indexOf(currentStatus);
+    const session = readSession();
+    const decision = CardsUi.nextStageAction(
+        session ? session.role : null,
+        currentStatus
+    );
 
-    if (currentIndex === -1 || currentIndex === stages.length - 1) {
+    if (decision.terminal) {
         alert("This card cannot move to another stage.");
         return;
     }
 
-    const nextStatus = stages[currentIndex + 1];
+    if (decision.blocked || !decision.visible) {
+        // Defense in depth: hiding the button is information, never the
+        // control. If a stale state ever reaches a send anyway, the server
+        // still answers 403 and apiFetch surfaces the sanitized detail.
+        alert(
+            decision.message ||
+                "You cannot move this card to the next stage."
+        );
+        return;
+    }
+
+    const nextStatus = decision.nextStatus;
 
     try {
         const response = await apiFetch(`/cards/${cardId}`, {
@@ -404,6 +640,7 @@ nextStageButton.addEventListener("click", async () => {
         }
 
         detailsModal.hidden = true;
+        detailsCard = null;
         await loadCards();
 
     } catch (error) {
@@ -444,6 +681,7 @@ deleteCardButton.addEventListener("click", async () => {
 
         detailsModal.hidden = true;
         delete detailsModal.dataset.cardId;
+        detailsCard = null;
 
         await loadCards();
 
@@ -1194,15 +1432,30 @@ loginForm.addEventListener("submit", async (event) => {
 
         const data = await response.json();
 
-        const session = {
+        let session = {
             token: data.access_token,
             username: data.username,
             role: data.role
         };
 
+        // E2: a login may establish a DIFFERENT identity than the previous
+        // session in this browser tab: My Cards must never carry over.
+        resetMyCards();
         saveSession(session);
         loginPasswordInput.value = "";
         showApp(session);
+
+        // Batch E1: hydrate the numeric identity from /auth/me immediately
+        // after a successful login (authoritative server values). A stale or
+        // unreachable identity response keeps the working session; an
+        // expired token returns the user to the login screen.
+        const hydrated = await hydrateIdentity(session);
+
+        if (!hydrated) {
+            return;
+        }
+
+        session = hydrated;
         await loadCards();
 
     } catch (error) {
@@ -1229,6 +1482,7 @@ logoutButton.addEventListener("click", async () => {
     } catch (error) {
         // Local sign-out must succeed even when the server is unreachable.
     } finally {
+        resetMyCards();
         clearSession();
         showLogin();
     }
@@ -1243,7 +1497,18 @@ async function startApp() {
         return;
     }
 
-    showApp(session);
+    // Batch E1: when restoring a stored session, resolve the authoritative
+    // identity first so the header shows the server's username/role and the
+    // numeric id is available for later My Cards use. A stored session that
+    // already carries a valid id skips the request; an expired token returns
+    // the user to the login screen before the board loads.
+    const hydrated = await hydrateIdentity(session);
+
+    if (!hydrated) {
+        return;
+    }
+
+    showApp(hydrated);
     await checkApiHealth();
     await loadCards();
 }

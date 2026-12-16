@@ -173,11 +173,11 @@ def test_upgrade_records_the_head_revision(tmp_path):
 
     command.upgrade(config, "head")
 
-    assert current_revision(db_path) == "0001_initial"
+    assert current_revision(db_path) == "0003_assignee_identity"
 
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0001_initial"]
-    assert script.get_current_head() == "0001_initial"
+    assert script.get_heads() == ["0003_assignee_identity"]
+    assert script.get_current_head() == "0003_assignee_identity"
 
 
 def test_downgrade_base_removes_application_tables(tmp_path):
@@ -202,7 +202,7 @@ def test_upgrade_downgrade_upgrade_round_trip(tmp_path):
     command.upgrade(config, "head")
 
     assert schema_signature(db_path) == first
-    assert current_revision(db_path) == "0001_initial"
+    assert current_revision(db_path) == "0003_assignee_identity"
 
 
 def test_stamp_adopts_an_existing_legacy_database(tmp_path, monkeypatch):
@@ -211,7 +211,7 @@ def test_stamp_adopts_an_existing_legacy_database(tmp_path, monkeypatch):
 
     command.stamp(alembic_config(legacy), "head")
 
-    assert current_revision(legacy) == "0001_initial"
+    assert current_revision(legacy) == "0003_assignee_identity"
     assert schema_signature(legacy) == before
 
 

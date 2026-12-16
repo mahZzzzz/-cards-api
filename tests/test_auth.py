@@ -47,6 +47,7 @@ PROTECTED_REQUESTS = [
         {"json": {"author": "Sam", "text": "Protected comment"}},
     ),
     ("post", "/assistant/chat", {"json": {"message": "How many cards?"}}),
+    ("get", "/auth/me", {}),
 ]
 
 

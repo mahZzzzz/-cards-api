@@ -48,7 +48,11 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # the Alembic baseline (and the SQLite bootstrap tables created below).
 # tests/test_postgres_preflight.py pins both to their authoritative sources so
 # a future migration cannot drift silently.
-POSTGRES_BASELINE_REVISION = "0001_initial"
+# Batch A advanced the head to 0002_agent_role (users.role CHECK accepts
+# 'agent'); Batch B advanced it to 0003_assignee_identity (cards.assignee_id
+# FK to users.id). A PostgreSQL target must have the reviewed offline SQL
+# through head applied before this build will boot against it.
+POSTGRES_BASELINE_REVISION = "0003_assignee_identity"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
@@ -615,7 +619,8 @@ def initialize_database():
                     title TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'spec',
-                    assignee TEXT
+                    assignee TEXT,
+                    assignee_id INTEGER REFERENCES users(id)
                 )
             """)
 
@@ -638,13 +643,21 @@ def initialize_database():
 
             # Authentication tables. These are additive only and never
             # touch existing cards, comments, or counters.
+            #
+            # Batch A (agent role foundation): the CHECK accepts the
+            # operator-managed 'agent' role alongside the human roles.
+            # Agent card-transition restrictions are Batch D; no real
+            # agent accounts may be provisioned until then. Databases
+            # created before this change keep the old two-role CHECK
+            # until an operator runs the Alembic 0002_agent_role
+            # revision; startup never migrates automatically.
             execute_sql(connection, """
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY,
                     username TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL
-                        CHECK (role IN ('admin', 'member')),
+                        CHECK (role IN ('admin', 'member', 'agent')),
                     created_at TEXT NOT NULL
                 )
             """)

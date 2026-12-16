@@ -12,7 +12,7 @@ conversion is a pure deployment change.
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.auth import get_current_user, require_admin
 from app.cards import service as card_service
@@ -21,6 +21,16 @@ from app.security_logging import log_security_event
 
 
 router = APIRouter()
+
+# Batch D: the stable 403 body for an agent approval/completion attempt.
+# Status enum values and IDs are the only card facts the denial audit may
+# carry; titles, descriptions and assignees never reach the log.
+AGENT_FORBIDDEN_DETAIL = "Agents cannot approve specs or move cards to done"
+
+# Batch B: the stable 422 body for an assignee_id that does not reference
+# an existing user. Unknown and raced-away ids answer identically, so the
+# response never confirms whether an id ever existed.
+UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
 
 
 @router.post(
@@ -33,7 +43,13 @@ def create_card(
     request: Request,
     user: dict = Depends(get_current_user),
 ):
-    new_card = card_service.create_card(card)
+    try:
+        new_card = card_service.create_card(card)
+    except card_service.AssigneeNotFound:
+        raise HTTPException(
+            status_code=422,
+            detail=UNKNOWN_ASSIGNEE_ID_DETAIL,
+        ) from None
 
     # M-13 Build C: one success event per committed creation. The audit
     # names the actor by ID, the action and the new card ID, and never the
@@ -55,8 +71,14 @@ def create_card(
 @router.get("/cards", response_model=list[CardRead])
 def list_cards(
     _user: dict = Depends(get_current_user),
+    # Batch C (My Cards): filter by the identity-linked assignment column
+    # (cards.assignee_id), never by the legacy free-text label. A positive
+    # integer is required; anything else is the standard 422. An unknown
+    # id is a valid empty filter, not a 404: this is a listing, and the
+    # shared board keeps every card visible without the parameter.
+    assignee: int | None = Query(default=None, ge=1),
 ):
-    return card_service.list_cards()
+    return card_service.list_cards(assignee_id=assignee)
 
 
 @router.get(
@@ -124,6 +146,7 @@ def delete_card(
     "/cards/{card_id}",
     response_model=CardRead,
     responses={
+        403: {"description": "Agents cannot approve specs or move cards to done"},
         404: {"description": "Card not found"},
         409: {"description": "Illegal card status transition"},
         422: {"description": "Invalid request data"}
@@ -142,7 +165,9 @@ def update_card(
     # writes the card, so an independent connection's commit can never make
     # the audited ``from_status``/``status_changed`` describe a transition
     # that did not happen here. The transaction stays the sole authority on
-    # the write; error paths (404/409/422) raise before any event.
+    # the write; error paths (404/409/422) raise before any success event,
+    # and the Batch D 403 denial emits exactly one authz.denied event
+    # instead (never a card.updated).
     previous_values: dict = {}
 
     try:
@@ -150,6 +175,7 @@ def update_card(
             card_id,
             update,
             previous_values=previous_values,
+            actor=user,
         )
     except card_service.CardNotFound:
         raise HTTPException(
@@ -170,6 +196,36 @@ def update_card(
         raise HTTPException(
             status_code=409,
             detail="Illegal card status transition"
+        ) from None
+    except card_service.AssigneeNotFound:
+        # Batch B: unknown or raced-away assignee_id. The transaction
+        # rolled back, so no field changed and no success event follows.
+        raise HTTPException(
+            status_code=422,
+            detail=UNKNOWN_ASSIGNEE_ID_DETAIL,
+        ) from None
+    except card_service.ForbiddenTransition as error:
+        # Batch D: a workflow-legal move denied by the actor's role. The
+        # service checked inside the update transaction, so nothing was
+        # written; no card.updated event follows this denial. One
+        # authz.denied event records actor ID, card ID and the two enum
+        # values only, matching the require_admin denial convention and
+        # the M-13 sanitization rules.
+        log_security_event(
+            "authz.denied",
+            outcome="failure",
+            request=request,
+            actor=user,
+            status=403,
+            level=logging.WARNING,
+            reason="agent_forbidden_transition",
+            card_id=card_id,
+            from_status=error.from_status.value,
+            to_status=error.to_status.value,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=AGENT_FORBIDDEN_DETAIL,
         ) from None
 
     # One ``card.updated`` event covers an edit and a move alike, so a

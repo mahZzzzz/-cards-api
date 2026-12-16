@@ -54,8 +54,8 @@ SESSIONS = [
     (TEST_SESSION_HASH, 1, "2026-12-31T00:00:00+00:00"),
 ]
 CARDS = [
-    (1, "First card", "", "spec", None),
-    (3, "Third card", "Details", "in_progress", "member"),
+    (1, "First card", "", "spec", None, None),
+    (3, "Third card", "Details", "in_progress", "member", None),
 ]
 COMMENTS = [
     (1, 1, "admin", "First comment"),
@@ -544,7 +544,7 @@ def test_target_missing_columns_is_rejected(tmp_path, monkeypatch):
 def test_nonempty_target_is_rejected_before_writing(tmp_path, monkeypatch):
     source = make_source(tmp_path, monkeypatch)
     target = FakeTarget(
-        rows={"cards": [(9, "Existing", "", "spec", None)]}
+        rows={"cards": [(9, "Existing", "", "spec", None, None)]}
     )
 
     with pytest.raises(TargetNotEmptyError, match="cards=1"):
@@ -562,7 +562,7 @@ def test_target_emptiness_is_rechecked_under_the_exclusive_lock(
     source = make_source(tmp_path, monkeypatch)
 
     def concurrent_writer(target):
-        target.stage_row("cards", (99, "Concurrent", "", "spec", None))
+        target.stage_row("cards", (99, "Concurrent", "", "spec", None, None))
 
     target = FakeTarget(on_lock=concurrent_writer)
 
@@ -704,7 +704,7 @@ def test_invalid_card_status_is_rejected(tmp_path, monkeypatch):
     source = make_source(
         tmp_path,
         monkeypatch,
-        cards=[(1, "Bad status", "", "blocked", None)],
+        cards=[(1, "Bad status", "", "blocked", None, None)],
         comments=[],
     )
 

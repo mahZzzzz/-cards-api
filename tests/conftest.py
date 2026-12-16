@@ -8,6 +8,7 @@ from app import auth
 
 TEST_ADMIN_USERNAME = "test-admin"
 TEST_MEMBER_USERNAME = "test-member"
+TEST_AGENT_USERNAME = "test-agent"
 TEST_PASSWORD = "test-password-123"
 
 
@@ -103,4 +104,39 @@ def admin_client(admin_token):
 def member_client(member_token):
     client = TestClient(main_module.app)
     client.headers["Authorization"] = f"Bearer {member_token}"
+    return client
+
+
+@pytest.fixture
+def seeded_agent(seeded_users, test_password_hash):
+    """Add one `agent`-role account to the isolated test database (Batch A).
+
+    Batch A only introduces the role. Card-transition restrictions for
+    agents are Batch D, and no real agent accounts may be provisioned
+    until then; this account exists inside isolated test databases only.
+    """
+    agent_id = database.create_user(
+        TEST_AGENT_USERNAME,
+        test_password_hash,
+        "agent",
+        "2026-01-01T00:00:00+00:00",
+    )
+
+    return {
+        "id": agent_id,
+        "username": TEST_AGENT_USERNAME,
+        "password": TEST_PASSWORD,
+        "role": "agent",
+    }
+
+
+@pytest.fixture
+def agent_token(seeded_agent):
+    return auth.issue_token(seeded_agent["id"])
+
+
+@pytest.fixture
+def agent_client(agent_token):
+    client = TestClient(main_module.app)
+    client.headers["Authorization"] = f"Bearer {agent_token}"
     return client

@@ -26,12 +26,16 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 
 # Must match the single Alembic head. tests/test_data_migration.py pins this
 # constant to migrations/versions so a future revision cannot drift silently.
-EXPECTED_ALEMBIC_REVISION = "0001_initial"
+# Batch A (0002_agent_role) widened users.role to accept 'agent'; Batch B
+# (0003_assignee_identity) added cards.assignee_id with a users FK. A
+# data-migration target must therefore be prepared with the reviewed offline
+# SQL through head so its schema matches the source spec.
+EXPECTED_ALEMBIC_REVISION = "0003_assignee_identity"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
 
-USER_ROLES = frozenset({"admin", "member"})
+USER_ROLES = frozenset({"admin", "member", "agent"})
 CARD_STATUSES = frozenset(status.value for status in CardStatus)
 
 # Tables that may exist in a SQLite file without holding application data.
@@ -144,8 +148,13 @@ TABLES: tuple[TableSpec, ...] = (
             ColumnSpec("description", "text"),
             ColumnSpec("status", "text"),
             ColumnSpec("assignee", "text", nullable=True),
+            ColumnSpec("assignee_id", "bigint", nullable=True),
         ),
         ("id",),
+        # Batch B: the identity-linked assignment. Nullable, so a card may
+        # reference users.id or carry no reference at all; the engine's
+        # orphan check ignores nulls.
+        (Reference("assignee_id", "users", "id"),),
     ),
     TableSpec(
         "comments",
@@ -292,7 +301,8 @@ def validate_row(spec: TableSpec, row: Sequence, ordinal: int) -> None:
 
         if role not in USER_ROLES:
             raise DataValidationError(
-                f"users row {ordinal}: role must be 'admin' or 'member'."
+                f"users row {ordinal}: role must be 'admin', 'member' "
+                "or 'agent'."
             )
 
     if spec.name == "cards":
@@ -468,10 +478,15 @@ def _validate_relationships(
                 key[0] for key in keys[reference.parent_table]
             )
             child_index = spec.index_of(reference.column)
+            # A null in a nullable reference (Batch B cards.assignee_id) is
+            # "unassigned", not orphaned; it must not be counted as a
+            # missing parent. NOT NULL references never yield null here
+            # because validate_row already rejected nulls.
             missing = {
                 row[child_index]
                 for row in rows[spec.name]
-                if row[child_index] not in parent_values
+                if row[child_index] is not None
+                and row[child_index] not in parent_values
             }
 
             if missing:
