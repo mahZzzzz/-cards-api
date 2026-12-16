@@ -1111,7 +1111,7 @@ sanitized 500.
 
 ---
 
-## 21. Frontend identity integration (Batch E1)
+## 21. Frontend identity integration (Batches E1–E2)
 
 - **Scope.** E1 changes only the vanilla-JS board UI so it can represent the
   three backend roles and derive its identity from the server. No backend
@@ -1156,4 +1156,27 @@ sanitized 500.
 - **Not verified here.** No browser-level execution was run (the December
   review notes the project has zero frontend/e2e tests); E1 correctness is
   established through the Node-tested pure helpers plus syntax checks of
-  `ui-logic.js` and `app.js`. E2–E4 will need a browser acceptance pass.
+  `ui-logic.js` and `app.js`. A combined browser acceptance pass for
+  E1+E2 (login as each role, toggle on/off, expired session, offline
+  restore) has not been run yet and remains owed before E4 closes the
+  batch.
+- **E2 (My Cards toggle).** `frontend/index.html` adds an accessible
+  checkbox (`label`+`input`, session bar) and a `role=status` /
+  `aria-live=polite` line above the board grid (kept outside the CSS grid
+  so the five columns are unaffected); `style.css` adds the two matching
+  style blocks. `frontend/ui-logic.js` gains two pure, Node-tested
+  helpers: `myCardsRequestPlan(session, enabled)` — toggle off yields the
+  unchanged `GET /cards`; toggle on yields
+  `GET /cards?assignee=<verified id>` or `unavailable`, with the id read
+  only from a `normalizeSession`-cleaned session (ids exist there only
+  after a successful `/auth/me`, so typed/unverified values can never
+  drive the filter) — and `boardStatusMessage(plan, count)` producing
+  plain, markup-free status text (count line, distinct empty state,
+  explicit sign-in-again error; invalid counts never render NaN).
+  `app.js` keeps one in-memory toggle state (default off, never
+  persisted, reset on login and logout) and resolves it centrally inside
+  `loadCards()`, so all existing refresh call sites keep working filtered
+  or unfiltered without changes; when the verified id is unavailable the
+  toggle reverts and the honest full board loads under a one-shot visible
+  error instead of falsely claiming the filter is active. Cache versions
+  bumped (`ui-logic.js?v=2`, `app.js?v=5`).

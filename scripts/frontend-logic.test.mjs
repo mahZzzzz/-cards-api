@@ -186,3 +186,114 @@ test("non-string scalars are coerced, objects are refused", () => {
     assert.equal(CardsUi.sanitizeDetail(42, "fallback"), "42");
     assert.equal(CardsUi.sanitizeDetail({ detail: "nested" }, "fallback"), "fallback");
 });
+
+// ---------------------------------------------------------------------------
+// E2: My Cards request planning — the filter id comes ONLY from the
+// server-verified session identity (an id that exists solely after a
+// successful /auth/me), never from manual input or unverified cache.
+// ---------------------------------------------------------------------------
+
+test("toggle off keeps the exact existing full-board request", () => {
+    const plan = CardsUi.myCardsRequestPlan(validSession({ id: 3 }), false);
+
+    assert.deepEqual(plan, { mode: "full", path: "/cards" });
+});
+
+test("toggle on uses the verified server id", () => {
+    const plan = CardsUi.myCardsRequestPlan(validSession({ id: 7, role: "agent" }), true);
+
+    assert.equal(plan.mode, "mine");
+    assert.equal(plan.path, "/cards?assignee=7");
+    assert.equal(plan.assigneeId, 7);
+});
+
+test("toggle on without a verified id is unavailable, never the full board", () => {
+    for (const session of [
+        validSession(), // legacy id-less session
+        validSession({ id: "3" }), // string id is never trusted
+        validSession({ id: 0 }),
+        validSession({ id: -4 }),
+        validSession({ id: 1.5 }),
+        null,
+        {},
+        validSession({ role: "wizard" }),
+    ]) {
+        const plan = CardsUi.myCardsRequestPlan(session, true);
+
+        assert.equal(
+            plan.mode,
+            "unavailable",
+            `must refuse to filter for ${JSON.stringify(session)}`,
+        );
+        assert.equal(plan.path, null, "must not silently fall back to /cards");
+    }
+});
+
+test("plan never embeds caller-controlled text in the path", () => {
+    const hostile = validSession({ id: 5 });
+    hostile.username = "x?assignee=999#frag";
+
+    const plan = CardsUi.myCardsRequestPlan(hostile, true);
+
+    assert.equal(plan.path, "/cards?assignee=5");
+});
+
+// ---------------------------------------------------------------------------
+// E2: filter indication + empty state text (rendered via textContent only)
+// ---------------------------------------------------------------------------
+
+test("no status line for the unfiltered board", () => {
+    assert.equal(
+        CardsUi.boardStatusMessage({ mode: "full", path: "/cards" }, 3),
+        null,
+    );
+});
+
+test("filtered status reports the count and the verified account id", () => {
+    const message = CardsUi.boardStatusMessage(
+        { mode: "mine", path: "/cards?assignee=4", assigneeId: 4 },
+        2
+    );
+
+    assert.match(message, /My Cards/);
+    assert.match(message, /2/);
+    assert.match(message, /#4/);
+});
+
+test("filtered empty state is explicit and distinct from an unfiltered board", () => {
+    const message = CardsUi.boardStatusMessage(
+        { mode: "mine", path: "/cards?assignee=4", assigneeId: 4 },
+        0
+    );
+
+    assert.match(message, /no cards/i);
+    assert.match(message, /#4/);
+
+    // Missing/invalid counts must land in the empty-state branch, not NaN.
+    const fallback = CardsUi.boardStatusMessage(
+        { mode: "mine", path: "/cards?assignee=4", assigneeId: 4 },
+        undefined
+    );
+    assert.equal(fallback, message);
+});
+
+test("unavailable identity tells the user to sign in again", () => {
+    const message = CardsUi.boardStatusMessage({ mode: "unavailable", path: null }, 0);
+
+    assert.match(message, /unavailable/i);
+    assert.match(message, /sign in again/i);
+});
+
+test("status messages are plain text safe for textContent", () => {
+    const messages = [
+        CardsUi.boardStatusMessage({ mode: "mine", assigneeId: 4 }, 1),
+        CardsUi.boardStatusMessage({ mode: "mine", assigneeId: 4 }, 0),
+        CardsUi.boardStatusMessage({ mode: "unavailable", path: null }, 0),
+    ];
+
+    for (const message of messages) {
+        assert.equal(typeof message, "string");
+        assert.ok(!message.includes("<"), "no markup in status text");
+        assert.ok(!message.includes(">"), "no markup in status text");
+    }
+});

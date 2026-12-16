@@ -159,6 +159,58 @@
         }
     }
 
+    // E2: resolve the GET /cards request for the My Cards toggle. The
+    // assignee id is taken ONLY from a normalized session, whose id is set
+    // exclusively by applyMeIdentity from the server /auth/me response, so it
+    // is never a manually entered or unverified cached value.
+    //
+    //   - toggle off                      -> the existing full-board call
+    //   - toggle on, verified numeric id  -> GET /cards?assignee=<id>
+    //   - toggle on, no verified id       -> "unavailable": callers MUST NOT
+    //     fall back to the full board while claiming My Cards is active.
+    function myCardsRequestPlan(session, enabled) {
+        if (!enabled) {
+            return { mode: "full", path: "/cards" };
+        }
+
+        var clean = normalizeSession(session);
+
+        if (!clean || !isPositiveInteger(clean.id)) {
+            return { mode: "unavailable", path: null };
+        }
+
+        return {
+            mode: "mine",
+            path: "/cards?assignee=" + encodeURIComponent(clean.id),
+            assigneeId: clean.id,
+        };
+    }
+
+    // E2: short, plain-text status line for the filtered board, safe for
+    // textContent (no markup). Returns null when the full board is shown so
+    // the caller hides the region. Invalid/missing counts fall into the
+    // explicit empty state rather than printing NaN.
+    function boardStatusMessage(plan, count) {
+        if (!plan || plan.mode === "full") {
+            return null;
+        }
+
+        if (plan.mode === "unavailable") {
+            return "My Cards is unavailable because your account ID could " +
+                "not be verified. Please sign in again.";
+        }
+
+        var effective = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+
+        if (effective === 0) {
+            return "My Cards: no cards are assigned to account #" +
+                plan.assigneeId + ".";
+        }
+
+        return "My Cards: showing " + effective +
+            " assigned card(s) for account #" + plan.assigneeId + ".";
+    }
+
     return {
         VALID_ROLES: VALID_ROLES,
         sessionIsValid: sessionIsValid,
@@ -166,5 +218,7 @@
         meHydrationNeeded: meHydrationNeeded,
         applyMeIdentity: applyMeIdentity,
         sanitizeDetail: sanitizeDetail,
+        myCardsRequestPlan: myCardsRequestPlan,
+        boardStatusMessage: boardStatusMessage,
     };
 });

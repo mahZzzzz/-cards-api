@@ -14,6 +14,47 @@ const appMain = document.getElementById("app-main");
 const sessionUser = document.getElementById("session-user");
 const logoutButton = document.getElementById("logout-btn");
 
+// E2: My Cards toggle state. In-memory only (never persisted), OFF by
+// default, and reset whenever a different identity signs in or the user
+// logs out. The checkbox + status region live in index.html.
+const myCardsToggle = document.getElementById("my-cards-toggle");
+const boardFilterStatus = document.getElementById("board-filter-status");
+let myCardsEnabled = false;
+let boardFilterError = "";
+
+function resetMyCards() {
+    myCardsEnabled = false;
+    boardFilterError = "";
+
+    if (myCardsToggle) {
+        myCardsToggle.checked = false;
+    }
+
+    if (boardFilterStatus) {
+        boardFilterStatus.textContent = "";
+        boardFilterStatus.hidden = true;
+    }
+}
+
+function updateBoardFilterStatus(plan, count) {
+    if (!boardFilterStatus) {
+        return;
+    }
+
+    // A one-shot error (e.g. identity lost while toggling) wins over the
+    // normal status line for exactly one render, then clears.
+    const message = boardFilterError || CardsUi.boardStatusMessage(plan, count);
+    boardFilterError = "";
+
+    if (message) {
+        boardFilterStatus.textContent = message;
+        boardFilterStatus.hidden = false;
+    } else {
+        boardFilterStatus.textContent = "";
+        boardFilterStatus.hidden = true;
+    }
+}
+
 function readSession() {
     try {
         const raw = sessionStorage.getItem(SESSION_KEY);
@@ -180,8 +221,32 @@ async function hydrateIdentity(session) {
 
 // Get cards from the FastAPI backend
 async function loadCards() {
+    // E2: one central, filter-aware refresh. Every existing flow (create,
+    // edit, comment, delete, PRD, assistant, next-stage) calls loadCards()
+    // unchanged and automatically keeps honoring the current My Cards state.
+    const plan = CardsUi.myCardsRequestPlan(readSession(), myCardsEnabled);
+
+    // Requirement 9: if My Cards is claimed active but the verified identity
+    // is unavailable, never show the full board AS IF it were filtered. The
+    // toggle is reverted (it no longer claims My Cards), an explicit error is
+    // surfaced once, and the honest unfiltered board is refreshed underneath.
+    if (plan.mode === "unavailable") {
+        myCardsEnabled = false;
+
+        if (myCardsToggle) {
+            myCardsToggle.checked = false;
+        }
+
+        boardFilterError = CardsUi.boardStatusMessage(
+            { mode: "unavailable" },
+            0
+        );
+
+        return loadCards();
+    }
+
     try {
-        const response = await apiFetch("/cards");
+        const response = await apiFetch(plan.path);
 
         if (!response.ok) {
             throw new Error(`HTTP error: ${response.status}`);
@@ -225,10 +290,43 @@ async function loadCards() {
             column.appendChild(cardElement);
         });
 
+        updateBoardFilterStatus(plan, cards.length);
+
     } catch (error) {
         console.error("Failed to load cards:", error);
         handleApiError(error, "Could not connect to the Cards API.");
     }
+}
+
+async function setMyCards(enabled) {
+    myCardsEnabled = Boolean(enabled);
+
+    // Only fetch the verified identity lazily when My Cards is turned on and
+    // the stored session still lacks a server-derived id.
+    if (myCardsEnabled) {
+        let session = readSession();
+
+        if (session && CardsUi.meHydrationNeeded(session)) {
+            session = await hydrateIdentity(session);
+
+            if (!session) {
+                // 401 during hydration: apiFetch already routed to login.
+                myCardsEnabled = false;
+
+                if (myCardsToggle) {
+                    myCardsToggle.checked = false;
+                }
+            }
+        }
+    }
+
+    await loadCards();
+}
+
+if (myCardsToggle) {
+    myCardsToggle.addEventListener("change", () => {
+        setMyCards(myCardsToggle.checked);
+    });
 }
 
 // Cards are loaded after authentication succeeds (see startApp).
@@ -1246,6 +1344,9 @@ loginForm.addEventListener("submit", async (event) => {
             role: data.role
         };
 
+        // E2: a login may establish a DIFFERENT identity than the previous
+        // session in this browser tab: My Cards must never carry over.
+        resetMyCards();
         saveSession(session);
         loginPasswordInput.value = "";
         showApp(session);
@@ -1287,6 +1388,7 @@ logoutButton.addEventListener("click", async () => {
     } catch (error) {
         // Local sign-out must succeed even when the server is unreachable.
     } finally {
+        resetMyCards();
         clearSession();
         showLogin();
     }

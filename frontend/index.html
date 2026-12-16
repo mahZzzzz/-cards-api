@@ -69,6 +69,11 @@
 
             <span id="session-user"></span>
 
+            <label class="my-cards-control" for="my-cards-toggle">
+                <input type="checkbox" id="my-cards-toggle">
+                <span>My Cards</span>
+            </label>
+
             <button
                 type="button"
                 id="logout-btn"
@@ -221,6 +226,16 @@
             ></p>
         </section>
 
+
+        <!-- E2: filter indication + empty/error state. Rendered via
+             textContent only; announced politely. Kept OUTSIDE the grid. -->
+        <p
+            id="board-filter-status"
+            class="board-filter-status"
+            role="status"
+            aria-live="polite"
+            hidden
+        ></p>
 
         <!-- Kanban Board -->
         <section class="board">
@@ -509,8 +524,8 @@
     <!-- ui-logic.js loads first: it is the tested pure helper layer
          (CardsUi) that app.js uses for session validation, identity
          hydration from GET /auth/me, and sanitized error details. -->
-    <script src="ui-logic.js?v=1"></script>
-    <script src="app.js?v=4"></script>
+    <script src="ui-logic.js?v=2"></script>
+    <script src="app.js?v=5"></script>
 
 </body>
 </html>

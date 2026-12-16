@@ -161,16 +161,17 @@ and revokes the one presented; a missing, invalid, or expired token returns
 > same route and cannot bypass it). Batch B added identity-linked
 > assignment: `assignee_id` references a real `admin`/`member`/`agent`
 > account (validated, database-enforced FK) while the legacy free-text
-> `assignee` keeps working unchanged. **E1 (frontend identity) is done:**
-> the board UI now accepts `admin`, `member`, and `agent` sessions and
-> resolves the authoritative identity from `GET /auth/me` after login and
-> on session restore (legacy id-less sessions stay valid). **Remaining
-> limits:** the UI still assigns by free text — the My Cards toggle,
-> identity-based assignment controls, and agent-aware approve/Done buttons
-> are the next E steps — and agents keep the member-level surface on other
-> cards; whether an agent may touch only cards assigned to it is an open
-> instructor decision. Real agent credentials must therefore stay unissued
-> outside isolated tests until the full bundle is reviewed.
+> `assignee` keeps working unchanged. **E1 (frontend identity) and E2 (the
+> board UI's "My Cards" toggle) are done:** the UI accepts `admin`, `member`,
+> and `agent` sessions, resolves the authoritative identity from
+> `GET /auth/me`, and filters the board to the signed-in account with a
+> toggle backed by `GET /cards?assignee=<verified id>`. **Remaining
+> limits:** identity-based assignment controls and agent-aware approve/Done
+> buttons are the next E steps — the UI still assigns by free text — and
+> agents keep the member-level surface on other cards; whether an agent may
+> touch only cards assigned to it is an open instructor decision. Real
+> agent credentials must therefore stay unissued outside isolated tests
+> until the full bundle is reviewed.
 
 Cards accept two mutually exclusive assignment forms: the legacy
 `assignee` free-text label and the identity-linked `assignee_id` (an
@@ -183,10 +184,9 @@ filters the board to the cards assigned to that account by identity
 (the instructor's "My cards" filter: a query parameter, not a separate
 list); unknown ids return an empty list. `GET /auth/me` returns the calling
 token's `{id, username, role}` so a client can run its own My-Cards filter
-without a user-management endpoint. E1 already uses `/auth/me` internally
-to give the UI a trustworthy identity; the visible "My Cards" toggle and
-the identity-based assignment picker are the next E steps and remain
-frontend-only work.
+without a user-management endpoint. The UI uses `/auth/me` for a
+trustworthy identity and E2's "My Cards" toggle for filtering; the
+identity-based assignment picker remains an open E step.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
