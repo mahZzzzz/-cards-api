@@ -25,6 +25,55 @@ export interface BoardGroup {
   readonly cards: readonly Card[]
 }
 
+export const MY_CARDS_UNAVAILABLE_MESSAGE =
+  'My Cards is unavailable because your account ID could not be verified. Please sign in again.'
+
+export type CardsRequestPlan =
+  | { readonly mode: 'all' }
+  | { readonly mode: 'mine'; readonly assigneeId: number }
+
+/**
+ * Identity is injected by the caller until the auth-migration batch. Only a
+ * positive integer (the shape of a verified `/auth/me` user id) is accepted.
+ */
+export function normalizeUserId(value: unknown): number | null {
+  if (typeof value !== 'number') {
+    return null
+  }
+
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+/** Resolve the GET /cards query for the My Cards toggle. */
+export function planCardsRequest(
+  myCardsEnabled: boolean,
+  userId: unknown,
+): CardsRequestPlan | null {
+  if (!myCardsEnabled) {
+    return { mode: 'all' }
+  }
+
+  const assigneeId = normalizeUserId(userId)
+  if (assigneeId === null) {
+    return null
+  }
+
+  return { mode: 'mine', assigneeId }
+}
+
+export function myCardsStatusMessage(
+  assigneeId: number,
+  count: number,
+): string {
+  const effective = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0
+
+  if (effective === 0) {
+    return `My Cards: no cards are assigned to account #${assigneeId}.`
+  }
+
+  return `My Cards: showing ${effective} assigned card(s) for account #${assigneeId}.`
+}
+
 /**
  * Distribute cards into the five board columns. Server order is preserved both
  * across the returned columns (the fixed board order) and within each column

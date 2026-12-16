@@ -32,6 +32,37 @@ body {
   margin-top: 1.5rem;
 }
 
+.board-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.my-cards-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.my-cards-toggle input:disabled {
+  cursor: not-allowed;
+}
+
+.my-cards-toggle:has(input:disabled) {
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+.board-filter-status {
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
+}
+
 .board-state {
   margin: 0;
   padding: 0.75rem 1rem;

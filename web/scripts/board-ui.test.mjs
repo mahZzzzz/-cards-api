@@ -61,12 +61,12 @@ function useFreshStore() {
   return useCardsStore()
 }
 
-async function renderBoard(patch) {
+async function renderBoard(patch, props) {
   setActivePinia(createPinia())
   const store = useCardsStore()
   store.$patch(patch)
 
-  const app = createSSRApp(CardsBoard)
+  const app = createSSRApp(CardsBoard, props)
   return renderToString(app)
 }
 
@@ -207,4 +207,102 @@ test('renders card titles and descriptions as escaped text', async () => {
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
   assert.ok(!html.includes('<b>Title</b>'))
   assert.ok(!html.includes('<script>'))
+})
+
+test('My Cards requests GET /cards?assignee={id} through the typed client', async () => {
+  const cards = [card(3, 'spec', 'Mine'), card(4, 'done', 'Also mine')]
+  const { client, requests } = fakeClient(() => jsonResponse(cards))
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+
+  await store.setMyCardsEnabled(true, client)
+
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, 'http://cards.test/cards?assignee=7')
+  assert.equal(requests[0].init.method, 'GET')
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(store.loadState, 'ready')
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 2 assigned card(s) for account #7.',
+  )
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [3, 4],
+  )
+})
+
+test('switching from My Cards back to All Cards requests the unfiltered board', async () => {
+  const { client, requests } = fakeClient(() =>
+    jsonResponse([card(3, 'spec', 'Card')]),
+  )
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+
+  await store.setMyCardsEnabled(true, client)
+  assert.equal(requests[0].url, 'http://cards.test/cards?assignee=7')
+
+  await store.setMyCardsEnabled(false, client)
+
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].url, 'http://cards.test/cards')
+  assert.equal(store.myCardsEnabled, false)
+  assert.equal(store.filterNotice, '')
+})
+
+test('My Cards stays disabled and truthfully reverts when identity is unavailable', async () => {
+  const { client, requests } = fakeClient(() => jsonResponse([]))
+  const store = useFreshStore()
+
+  await store.setMyCardsEnabled(true, client)
+
+  assert.equal(requests.length, 0)
+  assert.equal(store.myCardsEnabled, false)
+  assert.equal(store.loadState, 'idle')
+  assert.equal(
+    store.filterNotice,
+    'My Cards is unavailable because your account ID could not be verified. Please sign in again.',
+  )
+
+  store.setCurrentUserId(7)
+  store.$patch({ myCardsEnabled: true })
+  store.setCurrentUserId(0)
+
+  assert.equal(store.myCardsEnabled, false)
+  assert.match(store.filterNotice, /account ID could not be verified/)
+})
+
+test('renders an accessible My Cards toggle with injected identity', async () => {
+  const available = await renderBoard(
+    {
+      currentUserId: 7,
+      myCardsEnabled: true,
+      loadState: 'ready',
+      cards: [card(1, 'spec', 'Mine')],
+    },
+    { currentUserId: 7 },
+  )
+  assert.match(available, /<input[^>]*type="checkbox"/)
+  assert.ok(!/<input[^>]*type="checkbox"[^>]*disabled/.test(available))
+  assert.ok(available.includes('My Cards'))
+  assert.ok(
+    available.includes(
+      'My Cards: showing 1 assigned card(s) for account #7.',
+    ),
+  )
+  assert.ok(available.includes('aria-live="polite"'))
+  assert.ok(available.includes('role="status"'))
+  assert.ok(available.includes('aria-describedby="my-cards-status"'))
+
+  const unavailable = await renderBoard(
+    { loadState: 'ready', cards: [] },
+    {},
+  )
+  assert.match(unavailable, /<input[^>]*type="checkbox"[^>]*disabled/)
+  assert.ok(
+    unavailable.includes(
+      'My Cards is unavailable because your account ID could not be verified. Please sign in again.',
+    ),
+  )
+  assert.ok(unavailable.includes('aria-describedby="my-cards-status"'))
 })

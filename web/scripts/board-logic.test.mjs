@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import {
   BOARD_COLUMNS,
   groupCardsByStatus,
+  MY_CARDS_UNAVAILABLE_MESSAGE,
+  myCardsStatusMessage,
+  normalizeUserId,
+  planCardsRequest,
   sanitizeBoardError,
 } from '../src/board/board.ts'
 
@@ -93,4 +97,29 @@ test('sanitizeBoardError falls back for missing or generic details', () => {
   assert.equal(sanitizeBoardError('  \u0007 ', 'Fallback'), 'Fallback')
   assert.equal(sanitizeBoardError('HTTP 403', 'Fallback'), 'Fallback')
   assert.equal(sanitizeBoardError({ detail: 'nested' }, 'Fallback'), 'Fallback')
+})
+
+test('My Cards request plan uses only a valid positive integer identity', () => {
+  assert.deepEqual(planCardsRequest(false, 7), { mode: 'all' })
+  assert.deepEqual(planCardsRequest(true, 7), { mode: 'mine', assigneeId: 7 })
+  assert.equal(planCardsRequest(true, null), null)
+  assert.equal(planCardsRequest(true, undefined), null)
+  assert.equal(planCardsRequest(true, 0), null)
+  assert.equal(planCardsRequest(true, -2), null)
+  assert.equal(planCardsRequest(true, 1.5), null)
+  assert.equal(planCardsRequest(true, '7'), null)
+  assert.equal(normalizeUserId(12), 12)
+  assert.equal(normalizeUserId('12'), null)
+})
+
+test('My Cards status message reports empty and non-empty assigned boards', () => {
+  assert.equal(
+    myCardsStatusMessage(7, 0),
+    'My Cards: no cards are assigned to account #7.',
+  )
+  assert.equal(
+    myCardsStatusMessage(7, 3),
+    'My Cards: showing 3 assigned card(s) for account #7.',
+  )
+  assert.ok(MY_CARDS_UNAVAILABLE_MESSAGE.includes('sign in again'))
 })
