@@ -211,6 +211,183 @@
             " assigned card(s) for account #" + plan.assigneeId + ".";
     }
 
+    // -----------------------------------------------------------------------
+    // E3: identity-based assignment helpers (mirror the Batch B API contract)
+    // -----------------------------------------------------------------------
+
+    // Accept a positive whole number from an input value or JSON number.
+    // Anything else ("", "7x", 0, -3, 1.5, booleans, objects) is null.
+    function parseAccountId(value) {
+        if (typeof value === "number") {
+            return Number.isInteger(value) && value > 0 ? value : null;
+        }
+
+        if (typeof value !== "string") {
+            return null;
+        }
+
+        var text = value.trim();
+
+        if (!/^\d+$/.test(text)) {
+            return null;
+        }
+
+        var parsed = parseInt(text, 10);
+
+        return parsed > 0 ? parsed : null;
+    }
+
+    // Decide the PATCH body for the Save Assignment action, using the
+    // values PRE-FILLED when the modal opened as the baseline: a field the
+    // user did not edit reflects stored state, not intent. Exactly one
+    // representation can ever be sent (the server rejects both, and setting
+    // one clears the other):
+    //   - both fields edited     -> conflict (no request; server's own message)
+    //   - id edited, invalid     -> invalid-id (no request, no guessing)
+    //   - only id edited         -> { assignee_id: N }  (switch from legacy)
+    //   - only name edited       -> { assignee: "text" } (switch to legacy,
+    //                                or a plain rename)
+    //   - name emptied via Save  -> noop: clearing uses Remove Assignment
+    //   - nothing edited         -> noop
+    function assignmentSavePlan(input) {
+        var cfg = input || {};
+        var rawText = typeof cfg.text === "string" ? cfg.text.trim() : "";
+        var originalText =
+            typeof cfg.originalText === "string" ? cfg.originalText.trim() : "";
+        var rawId = cfg.accountIdRaw;
+        var idEntered =
+            rawId !== null && rawId !== undefined && String(rawId).trim() !== "";
+        var parsedId = parseAccountId(rawId);
+        var parsedOriginal = parseAccountId(cfg.originalAccountId);
+
+        var textChanged = rawText !== originalText;
+        var idChanged = (idEntered ? parsedId : null) !== parsedOriginal;
+
+        if (idEntered && !parsedId) {
+            // Junk in the id field counts as editing it, even when the
+            // parsed value coincides with the stored one (e.g. "0").
+            idChanged = true;
+        }
+
+        if (textChanged && idChanged) {
+            return {
+                mode: "conflict",
+                payload: null,
+                message:
+                    "Cannot set both 'assignee' and 'assignee_id' - use one " +
+                    "assignment form at a time.",
+            };
+        }
+
+        if (idChanged) {
+            if (!parsedId) {
+                return {
+                    mode: "invalid-id",
+                    payload: null,
+                    message: "Account ID must be a positive whole number.",
+                };
+            }
+
+            return { mode: "identity", payload: { assignee_id: parsedId } };
+        }
+
+        if (textChanged) {
+            if (!rawText) {
+                return {
+                    mode: "noop",
+                    payload: null,
+                    message:
+                        "To clear the assignment, use Remove Assignment.",
+                };
+            }
+
+            return { mode: "legacy", payload: { assignee: rawText } };
+        }
+
+        return {
+            mode: "noop",
+            payload: null,
+            message: "Nothing to change - edit a name or an account ID.",
+        };
+    }
+
+    // "Assign to me" may only use the id that /auth/me verified (E1 stored
+    // sessions carry an id exclusively through applyMeIdentity, always a
+    // JSON number). Any other value - including numeric strings - refuses
+    // with a sign-in hint instead of assigning a guess.
+    function assignToMePlan(verifiedId) {
+        var id =
+            typeof verifiedId === "number" &&
+            Number.isInteger(verifiedId) &&
+            verifiedId > 0
+                ? verifiedId
+                : null;
+
+        if (!id) {
+            return {
+                mode: "unavailable",
+                payload: null,
+                message:
+                    "Your verified account identity is unavailable. " +
+                    "Please sign in again.",
+            };
+        }
+
+        return { mode: "identity", payload: { assignee_id: id }, assigneeId: id };
+    }
+
+    // Remove Assignment clears only the ACTIVE representation, matching the
+    // server rule that each explicit null clears its own field. Identity wins
+    // on defensively-handled rows that somehow carry both.
+    function assignmentClearPlan(card) {
+        if (card && parseAccountId(card.assignee_id)) {
+            return { mode: "identity", payload: { assignee_id: null } };
+        }
+
+        if (card && typeof card.assignee === "string" && card.assignee.length > 0) {
+            return { mode: "legacy", payload: { assignee: null } };
+        }
+
+        return {
+            mode: "noop",
+            payload: null,
+            message: "This card is already unassigned.",
+        };
+    }
+
+    // Display text for the details modal. Identity rows show ONLY
+    // "Account #N" (plus a viewer marker and a quoted legacy note on
+    // inconsistent rows) - no username is invented anywhere, because no
+    // user-directory endpoint exists. Legacy rows render the stored text
+    // byte-for-byte; the caller must set it via textContent only.
+    function assignmentDisplay(card, viewerId) {
+        if (!card) {
+            return "Unassigned";
+        }
+
+        var id = parseAccountId(card.assignee_id);
+
+        if (id) {
+            var parts = ["Account #" + id];
+
+            if (typeof card.assignee === "string" && card.assignee.length > 0) {
+                parts.push('(legacy text: "' + card.assignee + '")');
+            }
+
+            if (parseAccountId(viewerId) === id) {
+                parts.push("(you)");
+            }
+
+            return parts.join(" ");
+        }
+
+        if (typeof card.assignee === "string" && card.assignee.length > 0) {
+            return card.assignee;
+        }
+
+        return "Unassigned";
+    }
+
     return {
         VALID_ROLES: VALID_ROLES,
         sessionIsValid: sessionIsValid,
@@ -220,5 +397,10 @@
         sanitizeDetail: sanitizeDetail,
         myCardsRequestPlan: myCardsRequestPlan,
         boardStatusMessage: boardStatusMessage,
+        parseAccountId: parseAccountId,
+        assignmentSavePlan: assignmentSavePlan,
+        assignToMePlan: assignToMePlan,
+        assignmentClearPlan: assignmentClearPlan,
+        assignmentDisplay: assignmentDisplay,
     };
 });

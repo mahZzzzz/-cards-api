@@ -298,6 +298,25 @@ main {
     margin-right: 8px;
 }
 
+/* E3: guidance and inline assignment errors (textContent only). */
+.assignment-hint {
+    margin: 6px 0 10px;
+    color: #718096;
+    font-size: 13px;
+}
+
+.assignment-error {
+    margin: 10px 0 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: #fdecec;
+    border: 1px solid #f3c6c6;
+    color: #9b2c2c;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
 .comment-item {
     padding: 12px;
     margin-bottom: 10px;

@@ -1111,16 +1111,20 @@ sanitized 500.
 
 ---
 
-## 21. Frontend identity integration (Batches E1–E2)
+## 21. Frontend identity integration (Batches E1–E3)
 
-- **Scope.** E1 changes only the vanilla-JS board UI so it can represent the
-  three backend roles and derive its identity from the server. No backend
-  route, schema, migration, or contract changed; the My Cards toggle, the
-  identity-based assignment controls, and the agent-aware approve/Done
-  buttons (E2–E4) are intentionally not built here.
+- **Scope.** E1–E3 change only the vanilla-JS board UI: E1 represents the
+  three backend roles and derives identity from the server; E2 adds the My
+  Cards toggle; E3 adds identity-based assignment controls. No backend
+  route, schema, migration, or contract changed; only E4's agent-aware
+  approve/Done button visibility (and any `GET /users` picker, an open
+  decision) remain unbuilt.
 - **Tested pure layer.** `frontend/ui-logic.js` defines `CardsUi`
   (`normalizeSession`, `sessionIsValid`, `meHydrationNeeded`,
-  `applyMeIdentity`, `sanitizeDetail`) as DOM-free, network-free functions.
+  `applyMeIdentity`, `sanitizeDetail`, `myCardsRequestPlan`,
+  `boardStatusMessage`, `parseAccountId`, `assignmentSavePlan`,
+  `assignToMePlan`, `assignmentClearPlan`, `assignmentDisplay`) as DOM-free,
+  network-free functions.
   It is loaded before `app.js` as a classic script (attaching the
   `CardsUi` global) and is `require`-able from Node so the built-in test
   runner (`node --test scripts/frontend-logic.test.mjs`) covers it with no
@@ -1157,9 +1161,9 @@ sanitized 500.
   review notes the project has zero frontend/e2e tests); E1 correctness is
   established through the Node-tested pure helpers plus syntax checks of
   `ui-logic.js` and `app.js`. A combined browser acceptance pass for
-  E1+E2 (login as each role, toggle on/off, expired session, offline
-  restore) has not been run yet and remains owed before E4 closes the
-  batch.
+  E1+E2+E3 (login as each role, toggle on/off, assign by ID, assign-to-me,
+  remove, invalid id, expired session, offline restore) has not been run
+  yet and remains owed before E4 closes the batch.
 - **E2 (My Cards toggle).** `frontend/index.html` adds an accessible
   checkbox (`label`+`input`, session bar) and a `role=status` /
   `aria-live=polite` line above the board grid (kept outside the CSS grid
@@ -1180,3 +1184,29 @@ sanitized 500.
   toggle reverts and the honest full board loads under a one-shot visible
   error instead of falsely claiming the filter is active. Cache versions
   bumped (`ui-logic.js?v=2`, `app.js?v=5`).
+- **E3 (identity assignment controls).** The details modal gains an
+  "Assign by account ID" number input, an "Assign to me" button, and a
+  `role="alert"` inline error region (`aria-live="assertive"`); the
+  free-text name field and its exact behaviour are retained. All decisions
+  live in the Node-tested planners: `assignmentSavePlan` never emits a
+  payload carrying both `assignee` and `assignee_id` (both-filled is a
+  local conflict message; a dirty-but-invalid id is a local error — the
+  UI therefore cannot produce the request the Batch B API rejects with
+  422, and relies on the server's switching semantics — setting one
+  representation clears the other — rather than reimplementing them),
+  `assignToMePlan` accepts only the strict numeric id produced by
+  `/auth/me`, and `assignmentClearPlan` nulls only the active
+  representation (`assignee_id: null` for identity rows, `assignee: null`
+  for legacy rows; identity wins defensively on inconsistent rows).
+  `assignmentDisplay` shows identity rows as `Account #N` (+ `(you)` for
+  the viewer, + a quoted legacy note on inconsistent rows) — **no username
+  is invented**, since no user-directory endpoint exists — and legacy
+  rows verbatim, assigned via `textContent` only (XSS convention kept;
+  the test suite pins exact-text preservation including Persian). On a
+  non-OK PATCH the sanitized server detail (`readApiError` +
+  `sanitizeDetail`) is shown inline and the card modal/board are left
+  untouched; success refreshes through the E2 filter-aware `loadCards()`
+  so a reassignment moves cards in/out of the filtered view correctly.
+  No create/edit/comment/PRD/assistant flow was modified; agents keep the
+  same server-enforced permissions. Versions bumped
+  (`ui-logic.js?v=3`, `app.js?v=6`, `style.css?v=2`).

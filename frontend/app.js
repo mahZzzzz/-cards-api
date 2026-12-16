@@ -393,6 +393,15 @@ cardForm.addEventListener("submit", async (event) => {
 const detailsModal = document.getElementById("details-modal");
 const closeDetailsButton = document.getElementById("close-details-btn");
 
+// E3: identity-based assignment controls.
+const assigneeInput = document.getElementById("assignee-input");
+const assigneeIdInput = document.getElementById("assignee-id-input");
+const saveAssigneeButton = document.getElementById("save-assignee-btn");
+const assignMeButton = document.getElementById("assign-me-btn");
+const removeAssigneeButton = document.getElementById("remove-assignee-btn");
+const assignmentError = document.getElementById("assignment-error");
+let detailsCard = null;
+
 // Load and display one card's details
 async function showCardDetails(cardId) {
     try {
@@ -404,6 +413,7 @@ async function showCardDetails(cardId) {
 
         const card = await response.json();
         detailsModal.dataset.cardId = card.id;
+        detailsCard = card;
 
         document.getElementById("detail-id").textContent = card.id;
 
@@ -417,15 +427,25 @@ async function showCardDetails(cardId) {
         document.getElementById("detail-status").textContent =
             card.status.replaceAll("_", " ");
 
-            
+        // E3: identity-linked rows show as "Account #N" (never an invented
+        // name); legacy rows show the stored free text exactly. The verified
+        // viewer id (only ever from /auth/me) adds a "(you)" marker.
+        const verifiedId = (readSession() || {}).id;
+
         document.getElementById("detail-assignee").textContent =
-            card.assignee || "Unassigned";
+            CardsUi.assignmentDisplay(card, verifiedId);
 
-        document.getElementById("assignee-input").value =
-            card.assignee || "";
+        // Reflect each representation independently so a stale field cannot
+        // be submitted alongside the active one.
+        assigneeInput.value = card.assignee || "";
+        assigneeIdInput.value =
+            card.assignee_id === null || card.assignee_id === undefined
+                ? ""
+                : String(card.assignee_id);
 
+        clearAssignmentError();
 
-            await loadComments(card.id);
+        await loadComments(card.id);
         detailsModal.hidden = false;
 
     } catch (error) {
@@ -435,71 +455,118 @@ async function showCardDetails(cardId) {
 }
 
 
-const saveAssigneeButton = document.getElementById("save-assignee-btn");
+// E3: assignment PATCH plumbing shared by Save / Assign to me / Remove.
+// The tested CardsUi planners decide the single-representation payload;
+// this layer only executes the request, surfaces the backend's sanitized
+// validation error inline (without mutating the card UI on failure), and
+// refreshes through the E2 filter-aware loadCards() on success.
+function showAssignmentError(message) {
+    if (assignmentError) {
+        assignmentError.textContent = message;
+        assignmentError.hidden = false;
+    }
+}
 
-saveAssigneeButton.addEventListener("click", async () => {
-    const cardId = detailsModal.dataset.cardId;
-    const assignee = document.getElementById("assignee-input").value.trim();
+function clearAssignmentError() {
+    if (assignmentError) {
+        assignmentError.textContent = "";
+        assignmentError.hidden = true;
+    }
+}
 
-    if (!assignee) {
-        alert("Please enter a valid assignee name.");
+async function applyAssignmentPatch(cardId, payload) {
+    const response = await apiFetch(`/cards/${cardId}`, {
+        method: "PATCH",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+        // 422 (unknown account id, validation) or any other non-OK: read
+        // the server's sanitized detail instead of a bare status string,
+        // so the user learns exactly what was rejected. Nothing local was
+        // changed; the caller keeps the modal inputs as they were.
+        const detail = await readApiError(response);
+
+        const error = new Error(
+            CardsUi.sanitizeDetail(detail, "The assignment was not saved.")
+        );
+        error.status = response.status;
+        throw error;
+    }
+
+    return response.json();
+}
+
+async function runAssignmentPlan(plan) {
+    if (!plan.payload) {
+        // conflict / invalid-id / noop / unavailable: explicit local
+        // feedback, no request, no card mutation.
+        showAssignmentError(plan.message);
         return;
     }
 
-    try {
-        const response = await apiFetch(`/cards/${cardId}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ assignee })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error: ${response.status}`);
-        }
-
-        await showCardDetails(cardId);
-        await loadCards();
-
-    } catch (error) {
-        console.error("Failed to assign card:", error);
-        handleApiError(error, "Could not save the assignment.");
-    }
-});
-
-
-const removeAssigneeButton = document.getElementById("remove-assignee-btn");
-
-removeAssigneeButton.addEventListener("click", async () => {
     const cardId = detailsModal.dataset.cardId;
 
     try {
-        const response = await apiFetch(`/cards/${cardId}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ assignee: null })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error: ${response.status}`);
-        }
-
+        await applyAssignmentPatch(cardId, plan.payload);
+        clearAssignmentError();
         await showCardDetails(cardId);
         await loadCards();
 
     } catch (error) {
-        console.error("Failed to remove assignee:", error);
-        handleApiError(error, "Could not remove the assignment.");
+        console.error("Failed to update assignment:", error);
+
+        if (error.status === 401) {
+            // apiFetch already routed the expired session to the login
+            // screen; adding an inline message is pointless there.
+            return;
+        }
+
+        // 403/404/409/422 and network failures: inline, sanitized, and the
+        // board/modal state is deliberately left untouched (requirement 12).
+        showAssignmentError(error.message);
     }
+}
+
+saveAssigneeButton.addEventListener("click", () => {
+    runAssignmentPlan(
+        CardsUi.assignmentSavePlan({
+            text: assigneeInput.value,
+            accountIdRaw: assigneeIdInput.value,
+            // E3: baseline = values pre-filled when the modal opened, so a
+            // stored legacy name never blocks switching to an account id
+            // (and vice versa) unless the user edited both fields.
+            originalText: detailsCard ? detailsCard.assignee || "" : "",
+            originalAccountId: detailsCard ? detailsCard.assignee_id : null,
+        })
+    );
+});
+
+assignMeButton.addEventListener("click", async () => {
+    // The id may only come from the /auth/me-verified session (E1/E2 rule).
+    let session = readSession();
+
+    if (session && CardsUi.meHydrationNeeded(session)) {
+        session = await hydrateIdentity(session);
+    }
+
+    runAssignmentPlan(
+        CardsUi.assignToMePlan(session ? session.id : null)
+    );
+});
+
+removeAssigneeButton.addEventListener("click", () => {
+    runAssignmentPlan(CardsUi.assignmentClearPlan(detailsCard));
 });
 
 
 // Close details window
 closeDetailsButton.addEventListener("click", () => {
     detailsModal.hidden = true;
+    detailsCard = null;
 });
 
 
@@ -548,6 +615,7 @@ nextStageButton.addEventListener("click", async () => {
         }
 
         detailsModal.hidden = true;
+        detailsCard = null;
         await loadCards();
 
     } catch (error) {
@@ -588,6 +656,7 @@ deleteCardButton.addEventListener("click", async () => {
 
         detailsModal.hidden = true;
         delete detailsModal.dataset.cardId;
+        detailsCard = null;
 
         await loadCards();
 

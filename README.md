@@ -161,15 +161,16 @@ and revokes the one presented; a missing, invalid, or expired token returns
 > same route and cannot bypass it). Batch B added identity-linked
 > assignment: `assignee_id` references a real `admin`/`member`/`agent`
 > account (validated, database-enforced FK) while the legacy free-text
-> `assignee` keeps working unchanged. **E1 (frontend identity) and E2 (the
-> board UI's "My Cards" toggle) are done:** the UI accepts `admin`, `member`,
-> and `agent` sessions, resolves the authoritative identity from
-> `GET /auth/me`, and filters the board to the signed-in account with a
-> toggle backed by `GET /cards?assignee=<verified id>`. **Remaining
-> limits:** identity-based assignment controls and agent-aware approve/Done
-> buttons are the next E steps — the UI still assigns by free text — and
-> agents keep the member-level surface on other cards; whether an agent may
-> touch only cards assigned to it is an open instructor decision. Real
+> `assignee` keeps working unchanged. **E1–E3 (frontend) are done:** the UI
+> accepts `admin`/`member`/`agent` sessions, resolves the authoritative
+> identity from `GET /auth/me`, filters the board with the "My Cards"
+> toggle, and assigns by numeric account ID or "Assign to me" alongside the
+> preserved free-text name field. **Remaining limits:** E4's agent-aware
+> approve/Done button visibility is not implemented (the backend denies
+> those moves either way), there is no username picker or `GET /users`
+> directory (IDs are entered or taken from your own verified session), and
+> agents keep the member-level surface on other cards — whether an agent
+> may touch only cards assigned to it is an open instructor decision. Real
 > agent credentials must therefore stay unissued outside isolated tests
 > until the full bundle is reviewed.
 
@@ -185,8 +186,9 @@ filters the board to the cards assigned to that account by identity
 list); unknown ids return an empty list. `GET /auth/me` returns the calling
 token's `{id, username, role}` so a client can run its own My-Cards filter
 without a user-management endpoint. The UI uses `/auth/me` for a
-trustworthy identity and E2's "My Cards" toggle for filtering; the
-identity-based assignment picker remains an open E step.
+trustworthy identity, the "My Cards" toggle for filtering, and (since E3)
+an account-ID field plus "Assign to me" for identity-linked assignment; a
+username picker remains blocked on the open `GET /users` decision.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct

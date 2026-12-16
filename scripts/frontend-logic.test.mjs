@@ -297,3 +297,237 @@ test("status messages are plain text safe for textContent", () => {
         assert.ok(!message.includes(">"), "no markup in status text");
     }
 });
+
+// ---------------------------------------------------------------------------
+// E3: identity-based assignment controls — payload planning mirrors the
+// Batch B contract exactly: one representation per PATCH, backend switching
+// semantics, sanitized clearing, and no invented usernames in display.
+// ---------------------------------------------------------------------------
+
+test("parseAccountId accepts only positive integers", () => {
+    assert.equal(CardsUi.parseAccountId(7), 7);
+    assert.equal(CardsUi.parseAccountId("7"), 7);
+    assert.equal(CardsUi.parseAccountId("  42  "), 42);
+
+    for (const bad of [null, undefined, "", "  ", "abc", 0, -3, 1.5, true, {}, "7x"]) {
+        assert.equal(CardsUi.parseAccountId(bad), null, `must reject ${String(bad)}`);
+    }
+});
+
+test("save plan with only an account id sends assignee_id alone", () => {
+    const plan = CardsUi.assignmentSavePlan({ text: "", accountIdRaw: "7" });
+
+    assert.equal(plan.mode, "identity");
+    assert.deepEqual(plan.payload, { assignee_id: 7 });
+});
+
+test("save plan with only free text sends assignee alone (legacy path)", () => {
+    const plan = CardsUi.assignmentSavePlan({ text: "  زهرا  ", accountIdRaw: "" });
+
+    assert.equal(plan.mode, "legacy");
+    assert.deepEqual(plan.payload, { assignee: "زهرا" });
+});
+
+test("save plan refuses both representations in one request", () => {
+    const plan = CardsUi.assignmentSavePlan({ text: "someone", accountIdRaw: "4" });
+
+    assert.equal(plan.mode, "conflict");
+    assert.equal(plan.payload, null);
+    assert.match(plan.message, /Cannot set both 'assignee' and 'assignee_id'/);
+});
+
+test("switching a legacy card to an id uses the untouched prefilled name", () => {
+    // Details modal pre-fills both fields from the stored card. The user
+    // typed ONLY the account id, so this is the documented backend switch
+    // (set assignee_id -> legacy text cleared), not a conflict.
+    const plan = CardsUi.assignmentSavePlan({
+        text: "old name",
+        accountIdRaw: "5",
+        originalText: "old name",
+        originalAccountId: null,
+    });
+
+    assert.equal(plan.mode, "identity");
+    assert.deepEqual(plan.payload, { assignee_id: 5 });
+});
+
+test("typing a name on an id-linked card switches back to legacy", () => {
+    const plan = CardsUi.assignmentSavePlan({
+        text: "typed now",
+        accountIdRaw: "4",
+        originalText: "",
+        originalAccountId: 4,
+    });
+
+    assert.equal(plan.mode, "legacy");
+    assert.deepEqual(plan.payload, { assignee: "typed now" });
+});
+
+test("changing BOTH fields at once is the real conflict", () => {
+    const plan = CardsUi.assignmentSavePlan({
+        text: "fresh name",
+        accountIdRaw: "9",
+        originalText: "old name",
+        originalAccountId: null,
+    });
+
+    assert.equal(plan.mode, "conflict");
+    assert.equal(plan.payload, null);
+});
+
+test("saving without touching anything is a noop", () => {
+    const plan = CardsUi.assignmentSavePlan({
+        text: "same",
+        accountIdRaw: "",
+        originalText: "same",
+        originalAccountId: null,
+    });
+
+    assert.equal(plan.mode, "noop");
+    assert.equal(plan.payload, null);
+});
+
+test("clearing the name in the inputs does not unassign (Remove does)", () => {
+    const plan = CardsUi.assignmentSavePlan({
+        text: "",
+        accountIdRaw: "",
+        originalText: "had a name",
+        originalAccountId: null,
+    });
+
+    assert.equal(plan.mode, "noop");
+    assert.match(plan.message, /Remove Assignment/i);
+});
+
+test("save plan rejects a non-empty but invalid account id", () => {
+    const plan = CardsUi.assignmentSavePlan({ text: "", accountIdRaw: "0" });
+
+    assert.equal(plan.mode, "invalid-id");
+    assert.equal(plan.payload, null);
+    assert.match(plan.message, /positive whole number/i);
+});
+
+test("save plan with nothing entered is an explicit noop", () => {
+    const plan = CardsUi.assignmentSavePlan({ text: "   ", accountIdRaw: "" });
+
+    assert.equal(plan.mode, "noop");
+    assert.equal(plan.payload, null);
+    assert.ok(plan.message.length > 0);
+});
+
+test("every non-null save payload carries exactly one assignment key", () => {
+    const cases = [
+        { text: "ali", accountIdRaw: "" },
+        { text: "", accountIdRaw: "9" },
+    ];
+
+    for (const input of cases) {
+        const { payload } = CardsUi.assignmentSavePlan(input);
+        const keys = Object.keys(payload);
+
+        assert.equal(keys.length, 1);
+        assert.ok(keys[0] === "assignee" || keys[0] === "assignee_id");
+    }
+});
+
+test("assign-to-me uses only the server-verified id", () => {
+    const plan = CardsUi.assignToMePlan(11);
+
+    assert.equal(plan.mode, "identity");
+    assert.deepEqual(plan.payload, { assignee_id: 11 });
+});
+
+test("assign-to-me refuses unverified identity", () => {
+    for (const bad of [null, undefined, 0, "3", -1, {}]) {
+        const plan = CardsUi.assignToMePlan(bad);
+
+        assert.equal(plan.mode, "unavailable", `must refuse ${String(bad)}`);
+        assert.equal(plan.payload, null);
+        assert.match(plan.message, /sign in again/i);
+    }
+});
+
+test("clear plan removes the active representation only", () => {
+    assert.deepEqual(
+        CardsUi.assignmentClearPlan({ assignee: null, assignee_id: 5 }).payload,
+        { assignee_id: null }
+    );
+    assert.deepEqual(
+        CardsUi.assignmentClearPlan({ assignee: "someone", assignee_id: null }).payload,
+        { assignee: null }
+    );
+    // Identity takes precedence when a row somehow carries both.
+    assert.deepEqual(
+        CardsUi.assignmentClearPlan({ assignee: "text", assignee_id: 2 }).payload,
+        { assignee_id: null }
+    );
+});
+
+test("clear plan is a noop for an already unassigned card", () => {
+    const plan = CardsUi.assignmentClearPlan({ assignee: null, assignee_id: null });
+
+    assert.equal(plan.mode, "noop");
+    assert.equal(plan.payload, null);
+});
+
+test("identity assignment displays as an account id, never an invented name", () => {
+    const display = CardsUi.assignmentDisplay({ assignee: null, assignee_id: 7 }, 1);
+
+    assert.equal(display, "Account #7");
+});
+
+test("identity assignment marks the viewer's own account", () => {
+    const display = CardsUi.assignmentDisplay({ assignee: null, assignee_id: 7 }, 7);
+
+    assert.equal(display, "Account #7 (you)");
+});
+
+test("legacy assignment displays the stored text exactly", () => {
+    const stored = "  Ali.M  ";
+
+    assert.equal(
+        CardsUi.assignmentDisplay({ assignee: stored, assignee_id: null }, 3),
+        stored
+    );
+
+    assert.equal(
+        CardsUi.assignmentDisplay({ assignee: "زهرا", assignee_id: null }, null),
+        "زهرا"
+    );
+});
+
+test("unassigned and inconsistent rows are explicit", () => {
+    assert.equal(
+        CardsUi.assignmentDisplay({ assignee: null, assignee_id: null }, 3),
+        "Unassigned"
+    );
+
+    const both = CardsUi.assignmentDisplay({ assignee: "old name", assignee_id: 4 }, null);
+    assert.match(both, /Account #4/);
+    assert.match(both, /old name/);
+});
+
+test("display output is plain text safe for textContent", () => {
+    const display = CardsUi.assignmentDisplay({ assignee: "a<b>c", assignee_id: null }, null);
+
+    assert.equal(display, "a<b>c");
+    // The UI assigns this via textContent only (never innerHTML), asserted by
+    // the app wiring; the helper itself must not add markup of its own.
+    assert.ok(!display.includes("script"));
+});
+
+test("save plan messages are markup-free", () => {
+    const plans = [
+        CardsUi.assignmentSavePlan({ text: "x", accountIdRaw: "1" }),
+        CardsUi.assignmentSavePlan({ text: "", accountIdRaw: "0" }),
+        CardsUi.assignmentSavePlan({ text: "", accountIdRaw: "" }),
+        CardsUi.assignToMePlan(null),
+    ];
+
+    for (const plan of plans) {
+        if (plan.message) {
+            assert.ok(!plan.message.includes("<"), plan.message);
+            assert.ok(!plan.message.includes(">"), plan.message);
+        }
+    }
+});
