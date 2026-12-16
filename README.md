@@ -174,8 +174,13 @@ existing user's numeric ID, human or agent). Setting one clears the other;
 sending both non-null in one request returns `422`; `"assignee": null` or
 `"assignee_id": null` clears the respective form; an unknown `assignee_id`
 returns `422` with `"Assignee does not reference a known user"`. Stored
-free-text assignments are never rewritten. There is still no
-`GET /cards?assignee=` filter or "My Cards" view (later batch).
+free-text assignments are never rewritten. `GET /cards?assignee=<user id>`
+filters the board to the cards assigned to that account by identity
+(the instructor's "My cards" filter: a query parameter, not a separate
+list); unknown ids return an empty list. `GET /auth/me` returns the calling
+token's `{id, username, role}` so a client can run its own My-Cards filter
+without a user-management endpoint. The board UI's "My Cards" toggle and
+role-aware assignment picker remain frontend (later batch) work.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
@@ -235,8 +240,9 @@ bearer token.
 | GET | `/` | Running message |
 | GET | `/health` | Health check |
 | POST | `/auth/login` | Exchange username and password for a bearer token |
+| GET | `/auth/me` | Return the caller's `{id, username, role}` from the bearer session |
 | POST | `/auth/logout` | Revoke the current bearer token |
-| GET | `/cards` | List cards |
+| GET | `/cards` | List cards; optional `?assignee=<user id>` filters by identity-linked assignment (My Cards) |
 | POST | `/cards` | Create a card (always starts as `spec`) |
 | GET | `/cards/{card_id}` | Retrieve a card |
 | PATCH | `/cards/{card_id}` | Update card fields, status, or assignment (`assignee` text or `assignee_id`; mutually exclusive) |

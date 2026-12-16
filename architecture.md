@@ -82,7 +82,7 @@ approved nor performed.
 | `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
 | `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role` + `0003_assignee_identity`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial`, `0002_agent_role`, `0003_assignee_identity` |
 | `database.py` | Connection factory and backend selection, schema bootstrap, PostgreSQL startup preflight, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `preflight_postgres`, `consume_ai_quotas` |
-| `app/auth.py` | Password hashing, token issue/verify, login/logout, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
+| `app/auth.py` | Password hashing, token issue/verify, login/logout/me, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
 | `app/models.py` | Pydantic contracts, status enum, transition table, agent-forbidden transition set, assignment exclusivity, text validation | 6-21, 51-84, 96-138 |
 | `app/security_logging.py` | Structured, bounded audit events | 1-94 |
 | `importer.py` | PDF page/text extraction, OCR via Tesseract, processing limits | 10-12, 55-70, 88-137, 140-220 |
@@ -815,7 +815,7 @@ sanitized 500.
   `tests/test_postgres_preflight.py`, `tests/test_postgres_live_preflight.py`,
   `tests/test_alembic_schema.py`, `tests/test_alembic_postgres.py`,
   `tests/test_agent_role.py`, `tests/test_agent_authorization.py`,
-  `tests/test_assignee_identity.py`,
+  `tests/test_assignee_identity.py`, `tests/test_my_cards.py`,
   `tests/test_concurrency_safety.py` and `tests/test_data_migration.py`. An
   earlier revision recorded a `pytest tests` run of 359 passed after the N-3
   and N-4 fixes; this documentation update did not run the suite, so that figure
@@ -1063,7 +1063,48 @@ sanitized 500.
   user-lifecycle constraint (no user-delete endpoint exists).
 - **Unresolved decisions (not invented here).** Whether an agent may edit
   or move only cards assigned to it; whether a human assignee or the
-  admin must confirm moving `in_progress → review`; `GET /cards?assignee=`
-  / "My Cards", `/auth/me`, and `/users` visibility (Batch C/E scope);
-  frontend role-aware assignment (Batch E). These remain instructor
-  decisions per the December report's open questions.
+  admin must confirm moving `in_progress → review`; `/users` visibility and
+  the frontend role-aware assignment picker (Batch E). The `?assignee=`
+  filter and `/auth/me` were delivered in Batch C (§20). These remaining
+  items stay instructor decisions per the December report's open questions.
+
+---
+
+## 20. My Cards filter and current-user identity (Batch C)
+
+- **What was added.** Two backend capabilities, no schema change:
+  - `GET /cards?assignee=<id>` — an optional positive-integer query
+    parameter (`fastapi.Query(default=None, ge=1)`) that filters by the
+    Batch B `cards.assignee_id` column. The repository adds
+    `list_cards_by_assignee(assignee_id)` (a dialect-neutral `?`-placeholder
+    `SELECT ... WHERE assignee_id = ? ORDER BY id`), reached through
+    `service.list_cards(assignee_id=...)`; `None` keeps the original
+    unfiltered query path untouched. The filter matches the identity
+    reference only — it never matches the legacy free-text `assignee` — and
+    unknown ids return `200 []` (a listing, not an existence probe, so there
+    is no account-enumeration signal and no 404). Non-integer, zero,
+    negative, or empty values produce the standard FastAPI 422. Any
+    signed-in user may query any id: the shared board has no per-user ACL
+    (N7-1/N7-2 stand; no agent-ownership policy was invented here).
+  - `GET /auth/me` — returns the caller's `{id, username, role}` from the
+    `MeResponse` model. The values come only from the existing
+    `get_current_user` session join; the route takes no identity input and
+    ignores any client-supplied `id`/`username`/`role` parameters, so a
+    token cannot claim a different identity. It is narrower than the
+    still-unapproved `GET /users`: it exposes only the calling session.
+- **Contracts preserved.** `POST /auth/login` response keys are unchanged;
+  the OpenAPI document gained exactly the optional `assignee` query
+  parameter and the `/auth/me` operation (+`MeResponse` schema), asserted in
+  `tests/test_my_cards.py`; the cards OpenAPI method-set pin in
+  `tests/test_cards_router.py` still holds (the new parameter is a query
+  field, not a method). `test_auth.py` `PROTECTED_REQUESTS` now includes
+  `GET /auth/me`, so its 401-with-`WWW-Authenticate` behavior is locked.
+  Batch B assignment validation and Batch D agent transition denials are
+  re-pinned by `tests/test_my_cards.py` and stay green.
+- **What was deliberately NOT done here.** No database change or Alembic
+  revision, no `GET /users`, no frontend "My Cards" toggle or role-aware
+  assignment picker, no agent ownership/assignment-scoping rule, and no new
+  status or human approval change. PostgreSQL compatibility is proven only
+  through the dialect-neutral `?`-placeholder translation (pinned without a
+  live server); the filtered read reaches PostgreSQL through
+  `app.sql.execute` exactly like the existing card queries.

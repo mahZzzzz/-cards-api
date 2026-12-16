@@ -12,7 +12,7 @@ conversion is a pure deployment change.
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.auth import get_current_user, require_admin
 from app.cards import service as card_service
@@ -71,8 +71,14 @@ def create_card(
 @router.get("/cards", response_model=list[CardRead])
 def list_cards(
     _user: dict = Depends(get_current_user),
+    # Batch C (My Cards): filter by the identity-linked assignment column
+    # (cards.assignee_id), never by the legacy free-text label. A positive
+    # integer is required; anything else is the standard 422. An unknown
+    # id is a valid empty filter, not a 404: this is a listing, and the
+    # shared board keeps every card visible without the parameter.
+    assignee: int | None = Query(default=None, ge=1),
 ):
-    return card_service.list_cards()
+    return card_service.list_cards(assignee_id=assignee)
 
 
 @router.get(

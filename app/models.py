@@ -164,6 +164,19 @@ class TokenResponse(BaseModel):
     role: str
 
 
+class MeResponse(BaseModel):
+    """Batch C: the session-derived identity of the calling token.
+
+    Every field comes from the server-side session join (users row), never
+    from client input, so query or body parameters cannot change who is
+    reported.
+    """
+
+    id: int
+    username: str
+    role: str
+
+
 class Comment(BaseModel):
     author: str = Field(min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=5000)

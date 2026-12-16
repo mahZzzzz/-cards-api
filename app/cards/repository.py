@@ -293,6 +293,38 @@ def list_cards():
     return load_cards()
 
 
+def list_cards_by_assignee(assignee_id: int):
+    """Load the cards whose ``assignee_id`` equals this user id, ``ORDER BY id``.
+
+    Batch C's My Cards filter. The statement is written with the standard
+    ``?`` placeholder and reaches PostgreSQL through
+    :func:`app.sql.execute`'s translation, so both backends share one
+    code path. The column list is explicit (mirroring :func:`get_card`) so
+    each row validates against exactly the ``CardRead`` fields. Unknown ids
+    simply match no rows: the filter answers an empty list rather than
+    probing user existence, keeping the listing read-only and free of
+    enumeration behavior.
+    """
+
+    connection = database.get_connection()
+
+    try:
+        rows = execute_sql(
+            connection,
+            """
+            SELECT id, title, description, status, assignee, assignee_id
+            FROM cards
+            WHERE assignee_id = ?
+            ORDER BY id
+            """,
+            (assignee_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [dict(row) for row in rows]
+
+
 def list_cards_for_ai_context():
     """Load the five-column board context for the assistant and PRD paths.
 

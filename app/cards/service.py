@@ -125,16 +125,23 @@ def create_card(payload: CardCreate) -> CardRead:
     return new_card
 
 
-def list_cards() -> list[CardRead]:
+def list_cards(assignee_id: int | None = None) -> list[CardRead]:
     """Return the persisted cards in creation order.
 
     The database is authoritative, so a card committed by another connection
     or process is listed even when this process cache has never seen it.
+
+    Batch C: passing ``assignee_id`` filters to the cards whose identity
+    reference equals it (My Cards); the ordering and row shape are
+    identical, and ``None`` keeps the existing full-board query untouched.
     """
 
-    return [
-        CardRead.model_validate(row) for row in repository.list_cards()
-    ]
+    if assignee_id is None:
+        rows = repository.list_cards()
+    else:
+        rows = repository.list_cards_by_assignee(assignee_id)
+
+    return [CardRead.model_validate(row) for row in rows]
 
 
 def get_card(card_id: int) -> CardRead:
