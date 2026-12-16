@@ -42,7 +42,8 @@ test suites against a disposable rehearsal database, while SQLite remains
 the default backend and no production cutover has been performed or
 approved. When `DATABASE_URL` selects PostgreSQL, startup first runs a
 read-only preflight that verifies connectivity, the baseline tables and
-the `0001_initial` Alembic revision, and refuses to boot otherwise.
+the application's current Alembic revision (`0002_agent_role`), and refuses
+to boot otherwise.
 Online PostgreSQL Alembic migrations remain disabled, so the baseline
 schema is prepared from reviewed offline SQL applied manually. An
 explicitly invoked SQLite → PostgreSQL data migration command
@@ -97,8 +98,9 @@ whether a request arrived over HTTPS.
 
 ## Authentication and onboarding
 
-The API uses server-side users with two roles, `admin` and `member`, and
-opaque bearer tokens.
+The API uses server-side users with roles and opaque bearer tokens. Human
+roles are `admin` and `member`; an `agent` account role exists as an
+incomplete foundation (see "Creating members and agents" below).
 
 ### Bootstrap admin
 
@@ -145,7 +147,16 @@ a bearer token — including `POST /auth/logout`, which needs a valid token
 and revokes the one presented; a missing, invalid, or expired token returns
 `401`.
 
-### Creating members (operator only)
+### Creating members and agents (operator only)
+
+> **Agent accounts are not ready for real use.** The `agent` role was added in
+> December 2026 (Batch A) only as the identity foundation for the instructor's
+> week-5 requirement ("an agent token cannot move a card to Done"). Agent
+> card-transition restrictions are **not implemented yet**: today an `agent`
+> token authenticates and inherits the ordinary member-level card permissions.
+> **Do not provision real agent accounts or issue agent credentials outside
+> isolated tests until the enforcement batch ships.** The steps below describe
+> the mechanism, not an approved workflow.
 
 There is no registration endpoint, user-management API, or user-management
 screen. Additional members are created out-of-band by an operator with direct
@@ -163,20 +174,29 @@ database.initialize_database()
 database.create_user(
     username="replace-with-username",
     password_hash=hash_password("replace-with-a-strong-password"),
-    role="member",
+    role="member",  # "admin", "member", or "agent" (agent: see the warning above)
     created_at=datetime.now(timezone.utc).isoformat(),
 )
 ```
 
-`database.create_user(username, password_hash, role, created_at)` accepts only
-`admin` or `member` for the role, and usernames are unique. This procedure
-needs host and shell access, which is equivalent to administrative access.
-There is no self-service password reset; an operator with database access can
-replace a stored hash with
+`database.create_user(username, password_hash, role, created_at)` accepts
+`admin`, `member`, or `agent` for the role, and usernames are unique. This
+procedure needs host and shell access, which is equivalent to administrative
+access. There is no self-service password reset; an operator with database
+access can replace a stored hash with
 `database.update_user_password_hash(user_id, password_hash)`.
 
 Members may create, read, update, move, assign, and comment on any card. Only
-admins may delete a card; a member's delete attempt returns `403`.
+admins may delete a card; a member's or an agent's delete attempt returns
+`403`. Agents are not granted admin rights.
+
+New SQLite databases bootstrap the three-role constraint automatically.
+Databases created before the agent-role change keep the old two-role
+constraint (the bootstrap uses `CREATE TABLE IF NOT EXISTS`), so an operator
+must bring them to the `0002_agent_role` Alembic revision before an `agent`
+row can be stored. There is no automatic startup migration; see
+[SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+for the reviewed Alembic workflow.
 
 ## Endpoints
 

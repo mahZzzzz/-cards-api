@@ -67,12 +67,13 @@ The assistant's **answers are read-only**. It may additionally return a proposed
 
 - Users are stored server-side; passwords are salted and hashed with scrypt.
 - Login returns an opaque bearer token. Only the token's hash is stored, and tokens expire after 8 hours.
-- Two roles exist: `admin` and `member`.
+- Two human roles exist: `admin` and `member`. A third account role, `agent`, was introduced in December 2026 (Batch A) as the identity foundation for future coding-agent accounts; it is deliberately an incomplete foundation (see below).
+- Agent accounts authenticate through the same `/auth/login` route as humans. Until the follow-up batch implements agent-specific transition restrictions, an `agent` token behaves like an ordinary signed-in `member` token and holds no admin rights. **No real agent accounts should be provisioned until those restrictions ship.**
 - The first admin is created at startup from the `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD` environment variables. Startup fails if no users exist and those variables are missing, and a bootstrap password shorter than 15 characters is rejected.
 - All card, comment, assistant, and PRD operations require a signed-in user.
 - `member` may list and read cards, create cards, update card fields including status and assignee, add and list comments, use the assistant, and use PRD preview.
 - `admin` may do everything a member may do, and is additionally the only role allowed to delete cards. A member's attempt to delete a card returns `403`.
-- There is currently no endpoint to create, list, edit, or delete users. Additional members are created by an operator with direct database access (see Confirmed Product Decisions and the seeding procedure in `README.md`).
+- There is currently no endpoint to create, list, edit, or delete users. Additional members are created by an operator with direct database access (see Confirmed Product Decisions and the seeding procedure in `README.md`). Agent accounts, once restrictions ship, will use the same operator-only seeding procedure with role `agent`.
 
 ## Validation and Error Rules
 
@@ -137,7 +138,7 @@ below describe the SQLite path.
 
 - Data is stored in `cards.db` using the `cards`, `comments`, and `counters` tables.
 - Authentication and quota state use additional `users`, `sessions`, `login_attempts`, and `ai_usage` tables.
-- On startup with SQLite, the schema is initialized and persisted cards and comments are loaded into the application. When PostgreSQL is selected, startup never creates schema: it runs a read-only preflight against the Alembic-managed database and refuses to boot unless the baseline tables and the `0001_initial` revision are present.
+- On startup with SQLite, the schema is initialized and persisted cards and comments are loaded into the application. When PostgreSQL is selected, startup never creates schema: it runs a read-only preflight against the Alembic-managed database and refuses to boot unless the baseline tables and the application's current Alembic revision (`0002_agent_role` as of the agent-role foundation) are present.
 - Card and comment writes are persisted immediately, so data survives backend restarts.
 - Card and comment IDs are tracked in the `counters` table and are never reused after deletion or restart. Existing databases without counters are initialized from their highest stored IDs.
 - Deleting a card removes the card and its comments in one database transaction.
@@ -152,7 +153,8 @@ This section describes how the running application behaves today. It is descript
 - Every card, comment, assistant, and PRD route requires a bearer token; otherwise `401`.
 - `member` can create cards, read all cards, update any card's title, description, status, or assignee, add and list comments on any card, use the assistant, and use PRD preview.
 - `admin` can do everything a member can, and is the only role allowed to delete a card. A member's delete attempt returns `403`.
-- No endpoint creates users. The first admin comes from bootstrap environment variables; additional members currently require direct database seeding.
+- `agent` is an account role added in December 2026 (Batch A) purely as the identity foundation for coding-agent cards. Today it authenticates like any signed-in user and inherits the ordinary member-level card permissions; it is not granted admin. **Agent-specific restrictions from the instructor's plan — an agent token must not move a card to `done`, and must not approve specs — are not enforced yet.** Until that enforcement batch ships, real agent accounts must not be provisioned or given credentials outside isolated tests; the operator seeding procedure below describes the mechanism but is gated by this policy.
+- No endpoint creates users. The first admin comes from bootstrap environment variables; additional members (and, once restricted enforcement ships, agent accounts) currently require direct database seeding.
 - The frontend hides the delete control for non-admins and repeats the admin check before issuing a delete.
 
 ### Card operations
@@ -220,6 +222,8 @@ These six policies were reviewed against the implementation and confirmed as the
 5. **PRD preview and draft approval.** `/prd/preview` returns draft cards and saves nothing. The frontend lists each draft with a checkbox; the user selects drafts and confirms "Add selected", which sends one `POST /cards` per selected draft as an unassigned `spec` card. There is no editing of drafts before creation. The created description is assembled from the draft's goal, acceptance criteria, dependencies, and source section, then truncated to the 1000-character description limit. After creation, changes use `PATCH /cards/{card_id}` for title, description, status, or assignee, with the usual validation and transition rules.
 6. **Assistant write proposals.** `/assistant/chat` answers are read-only and never write to the database. The assistant may return at most one unsaved `create_card`, `move_card`, or `add_comment` proposal, validated server-side. The proposal is applied only after the user clicks Confirm in the frontend; Confirm calls the normal card or comment endpoint, so authentication, authorization, validation, and transition checks still apply. Cancel discards the proposal, and only one proposal may be pending at a time. Automatic or assistant-initiated writes are not approved.
 
+**Post-N7 change (December 2026, agent-role foundation).** The `agent` account role added by Batch A implements the instructor's week-5 next step from the 9 December review ("Add agent accounts (a role that cannot approve or move to `done`) ..."). It does not change decisions 1–6 for human roles. The role currently exists only as a credential and identity foundation; the "cannot approve or move to `done`" rule is not yet enforced, the assignment column remains free text (decision 1 stands until a later batch), and no registration or user-management endpoint was added (decision 4 stands). Until enforcement ships, real agent accounts must not be provisioned.
+
 ## Acceptance Criteria
 
 - [ ] Creating a card returns `201`, a server-assigned ID, and status `spec`.
@@ -237,3 +241,4 @@ These six policies were reviewed against the implementation and confirmed as the
 - [ ] The assistant's answers are read-only; any proposed action is applied only after explicit user confirmation through the normal endpoints.
 - [ ] PRD preview saves no cards; only selected drafts are added, as `spec` cards, and later edits use `PATCH`.
 - [ ] Comment authorship is taken from the authenticated user and cannot be set by the request body.
+- [ ] (Batch A foundation) The role set is `admin`, `member`, and `agent` in the SQLite bootstrap DDL, the Alembic migration chain (head `0002_agent_role`), and the data-migration validator; unknown roles are rejected. An `agent` token authenticates but is rejected by `require_admin`, and human card permissions are unchanged. Agent card-transition restrictions are **not** part of this batch, and no real agent accounts may be provisioned until they ship.

@@ -54,7 +54,13 @@ class ScriptedConnection:
     SQL beyond the expected read-only probes fails the test.
     """
 
-    def __init__(self, *, tables=None, revisions=("0001_initial",), error=None):
+    def __init__(
+        self,
+        *,
+        tables=None,
+        revisions=(database.POSTGRES_BASELINE_REVISION,),
+        error=None,
+    ):
         self.tables = (
             set(database.POSTGRES_REQUIRED_TABLES) | {"alembic_version"}
             if tables is None

@@ -26,12 +26,15 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 
 # Must match the single Alembic head. tests/test_data_migration.py pins this
 # constant to migrations/versions so a future revision cannot drift silently.
-EXPECTED_ALEMBIC_REVISION = "0001_initial"
+# Batch A (0002_agent_role) widened users.role to accept 'agent'; a data-
+# migration target must therefore be prepared with the reviewed offline SQL
+# through head so its constraint accepts the same roles as the source spec.
+EXPECTED_ALEMBIC_REVISION = "0002_agent_role"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
 
-USER_ROLES = frozenset({"admin", "member"})
+USER_ROLES = frozenset({"admin", "member", "agent"})
 CARD_STATUSES = frozenset(status.value for status in CardStatus)
 
 # Tables that may exist in a SQLite file without holding application data.
@@ -292,7 +295,8 @@ def validate_row(spec: TableSpec, row: Sequence, ordinal: int) -> None:
 
         if role not in USER_ROLES:
             raise DataValidationError(
-                f"users row {ordinal}: role must be 'admin' or 'member'."
+                f"users row {ordinal}: role must be 'admin', 'member' "
+                "or 'agent'."
             )
 
     if spec.name == "cards":

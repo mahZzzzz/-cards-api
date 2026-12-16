@@ -15,7 +15,8 @@
 ## What this migration copies
 
 The command copies every persisted application table into a fresh PostgreSQL
-schema created by the Alembic baseline (`0001_initial`):
+schema created by the Alembic chain (baseline `0001_initial` plus
+`0002_agent_role`, which widens `users.role` to accept `agent`):
 
 | Table | Preserved data |
 |---|---|
@@ -36,8 +37,9 @@ timestamps, rehash passwords, rotate sessions or reset counters.
 1. **A verified source backup.** Never point `--source` at the live
    `cards.db`. The command refuses the project's real `cards.db` by path and
    opens every accepted source with SQLite `mode=ro` plus `PRAGMA query_only`.
-2. **An empty PostgreSQL target** prepared by the Alembic baseline. The
-   command checks `alembic_version` is exactly `0001_initial`, checks every
+2. **An empty PostgreSQL target** prepared by the Alembic chain through the
+   application's head revision. The
+   command checks `alembic_version` is exactly `0002_agent_role`, checks every
    table and column, and refuses any target table containing rows.
 3. **The psycopg driver** when a real target is used. It is pinned in
    `requirements.txt` (`psycopg[binary]==3.3.10`), so installing the project
@@ -58,7 +60,8 @@ alembic -x db_url=postgresql+psycopg://user@host/cards upgrade head --sql
 # Review the SQL, then apply it to the empty target with psql.
 ```
 
-Verify the target reports `0001_initial` before migrating.
+Verify the target reports `0002_agent_role` (the current head) before
+migrating.
 
 ## Commands
 

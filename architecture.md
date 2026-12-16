@@ -80,7 +80,7 @@ approved nor performed.
 | `app/sql.py` | Dialect-neutral SQL execution seam; `?` placeholders translated to `%s` for PostgreSQL | `execute`, `translate_placeholders`, `backend_for` |
 | `app/postgres_adapter.py` | PostgreSQL DB-API and row adapter, wired into `get_connection` whenever `DATABASE_URL` selects PostgreSQL | `PostgresConnection`, `Row`, `Cursor` |
 | `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
-| `migrations/`, `alembic.ini` | Alembic baseline `0001_initial`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial` |
+| `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial`, `0002_agent_role` |
 | `database.py` | Connection factory and backend selection, schema bootstrap, PostgreSQL startup preflight, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `preflight_postgres`, `consume_ai_quotas` |
 | `app/auth.py` | Password hashing, token issue/verify, login/logout, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
 | `app/models.py` | Pydantic contracts, status enum, transition table, text validation | 6-21, 51-84, 96-138 |
@@ -182,13 +182,18 @@ still the default and production database:
   `preflight_postgres`, a read-only startup check that opens one connection,
   verifies the seven baseline tables (via `to_regclass`, so `search_path`
   visibility matches the application's unqualified queries) and that
-  `alembic_version` contains exactly `0001_initial`, then closes it. Missing
+  `alembic_version` contains exactly the application's head revision
+  (`0002_agent_role` as of the December 2026 agent-role foundation), then
+  closes it. Missing
   tables, a missing or empty revision, an unexpected revision and inspection
   failures raise `PostgresPreflightError` without echoing the URL or
   credentials; connection and driver failures keep their existing error
   behaviour. Schema changes remain an explicit Alembic operation.
 - The Alembic baseline `0001_initial` reproduces the legacy seven-table schema
   for SQLite online migrations and for PostgreSQL offline SQL generation.
+  The `0002_agent_role` revision (December 2026, Batch A) widens the
+  `users.role` CHECK to accept the `agent` account role — a table rebuild on
+  SQLite, a named-constraint swap on PostgreSQL — and preserves all rows.
   `migrations/env.py` refuses the project's real `cards.db`, and online
   PostgreSQL migrations remain disabled.
 - PostgreSQL-specific SQL branches exist for `RETURNING id` on user inserts,
@@ -564,7 +569,7 @@ because the suite is green.
 | **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | Every statement in `database.py` uses `?` binds; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads are written to one fixed temp filename; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); N-4 `_INVISIBLE_TEXT_CHARS` rejects filler-only input; SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`, `app/models.py:_has_meaningful_text`; `tests/test_blank_text_validation.py`, `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); `database._seed_counter` interpolates a table name through an f-string (internal constants only, but undocumented); Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
 | **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; N-3 removes free username spraying; N-4 quarantines operator scripts | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA |
-| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the `0001_initial` revision, but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
+| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the application's head revision (`0002_agent_role`), but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
 | **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON with actor ID but no usernames, secrets or raw request targets; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both AI `503` paths, every unhandled request failure via `request.unhandled_error` since M-13 Build A, and every successful card creation, update (with `status_changed`/`from_status`/`to_status` marking real moves) and comment creation via `card.created`, `card.updated` and `comment.created` since M-13 Build C | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`, `app/cards/router.py:create_card`, `update_card`, `app/main.py:create_comment`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_login_rate_limit_is_audited`, `::test_card_creation_is_audited_once`, `::test_card_status_transition_is_audited_within_one_event`, `::test_comment_creation_is_audited_once_without_text`, `::test_card_mutations_are_audited_once_as_deployed`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; AI `429` quota rejections and the failed card-update/comment paths (`404`/`409`/`422`) are unaudited; outside the M-13 Build A catch-all no traceback is recorded (`logger.exception` appears only in that handler); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event; since M-13 Build B the three `preview_prd` `detail=str(error)` handlers return only an allow-listed explicitly specified message (`PRD_VALIDATION_DETAILS`), a limit message rebuilt from the two fixed templates, or a safe fallback (`PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL`, `PRD_PROCESSING_ERROR_DETAIL`), an unexpected fall-back logging one traceback and exactly one type-name-only `ai.prd.unexpected_failure` event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py`, `tests/test_prd_preview_error_sanitization.py` | Still open: `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
@@ -669,7 +674,7 @@ separate ADR file).
 | AD-04 | Persisted ID counters with atomic in-transaction allocation, no reuse | Stable IDs across restarts, deletes and concurrent writers; cache mirrors remain per-process |
 | AD-05 | Opaque server-side sessions rather than JWT | Immediate revocation via logout; a DB lookup per request |
 | AD-06 | stdlib `scrypt` instead of a password-hashing library | No extra dependency; parameters maintained by hand |
-| AD-07 | Coarse RBAC (`admin`/`member`), shared board | Simple model; no per-card ownership |
+| AD-07 | Coarse RBAC (`admin`/`member`, plus an `agent` account role added as an identity-only foundation in December 2026 — see §18), shared board | Simple model; no per-card ownership; `agent` not yet restricted, so it must not be provisioned for real use |
 | AD-08 | Per-user fixed-window quotas in SQLite | Survives restarts; not distributed |
 | AD-09 | Structured `cards.security` logger, safe metadata only | Auditable auth events; no shipping/alerting |
 | AD-10 | AI output restricted to validated proposals requiring confirmation | Model cannot mutate state directly |
@@ -754,7 +759,8 @@ sanitized 500.
   Alembic baseline `0001_initial` with SQLite online migrations and PostgreSQL
   offline DDL only, a read-only PostgreSQL startup preflight
   (`database.preflight_postgres`) that refuses to boot against a database
-  without the baseline tables or the `0001_initial` revision, concurrency
+  without the baseline tables or the application's head revision
+  (`0002_agent_role`), concurrency
   safeguards (atomic counter allocation,
   quota/login UPSERTs, SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory-lock and
   composite-key branches), and the
@@ -802,6 +808,7 @@ sanitized 500.
   `tests/test_postgres_adapter.py`, `tests/test_postgres_sql_compat.py`,
   `tests/test_postgres_preflight.py`, `tests/test_postgres_live_preflight.py`,
   `tests/test_alembic_schema.py`, `tests/test_alembic_postgres.py`,
+  `tests/test_agent_role.py`,
   `tests/test_concurrency_safety.py` and `tests/test_data_migration.py`. An
   earlier revision recorded a `pytest tests` run of 359 passed after the N-3
   and N-4 fixes; this documentation update did not run the suite, so that figure
@@ -944,3 +951,46 @@ sanitized 500.
   service/router/API and DB-backed card writes 97 passed; cross-worker,
   concurrency, comments/assignment, state extraction, unhandled exceptions and
   auth 114 passed; 0 failed in both.
+
+---
+
+## 18. Agent role foundation (Batch A, incomplete on purpose)
+
+- **What was added.** An `agent` account role, requested by the 9 December
+  2026 review ("Add agent accounts (a role that cannot approve or move to
+  `done`), make the assignee a user or agent ID, and add a `?assignee=`
+  filter for 'My cards'"). Batch A implements only the role itself, the
+  first step of that bundle: the SQLite bootstrap DDL CHECK
+  (`database.initialize_database`), a new Alembic revision
+  `0002_agent_role` on top of the untouched `0001_initial` baseline
+  (copy/swap/rename table rebuild on SQLite, named `users_role_check`
+  drop-and-re-add on PostgreSQL), the `USER_ROLES`/`validate_row` layer of
+  `app/data_migration.spec`, and the two revision constants that the
+  drift-guard tests pin to the head (`database.POSTGRES_BASELINE_REVISION`,
+  `spec.EXPECTED_ALEMBIC_REVISION`).
+- **What is deliberately NOT enforced yet.** The instructor's plan rule
+  that an agent token must not move a card to `done` (and must not approve
+  a spec) is not implemented: until the enforcement batch, an `agent` token
+  authenticates like any signed-in user and inherits the member-level card
+  permissions recorded in N7-2. `require_admin` rejects agents exactly as
+  it rejects members (delete stays admin-only). `assignee` remains free
+  text (N7-1 stands); no `assignee_id`, no `?assignee=` filter, no
+  `/auth/me`, no user-management endpoint (N7-4 stands). **Safety gate: no
+  real agent accounts may be provisioned and no agent credentials issued
+  outside isolated tests until the restrictions ship.**
+- **Compatibility.** The revision is additive and rewrites no rows: user
+  IDs, usernames, scrypt hashes, roles, sessions, tokens, cards, comments
+  and legacy free-text assignees survive `upgrade → downgrade → upgrade`
+  (pinned by `tests/test_agent_role.py`). A SQLite database created before
+  Batch A keeps the two-role CHECK until an operator runs the reviewed
+  `0002_agent_role` upgrade; startup never migrates. The downgrade fails
+  while any `agent` row exists, which is the intended fail-closed
+  behavior. A PostgreSQL target must be prepared through head
+  `0002_agent_role` (offline SQL) before this build will boot or accept a
+  data migration against it; no production cutover is implied.
+- **Evidence.** `tests/test_agent_role.py` was written failing-first (red:
+  `CHECK constraint failed: role IN ('admin', 'member')`, head still
+  `0001_initial`, `USER_ROLES` missing `agent`) and then made green: 12 new
+  tests plus the existing Alembic schema/PostgreSQL offline, preflight,
+  data-migration, auth, cards, comments and audit suites pass with the
+  widened constant set.
