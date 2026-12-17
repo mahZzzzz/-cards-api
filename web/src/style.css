@@ -109,6 +109,16 @@ body {
   border-radius: 0.625rem;
   padding: 1rem;
   box-shadow: 0 2px 7px rgba(0, 0, 0, 0.05);
+  cursor: pointer;
+}
+
+.card:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.card:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
 }
 
 .card h3 {
@@ -120,4 +130,126 @@ body {
   margin: 0;
   color: #475569;
   font-size: 0.9rem;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(20, 30, 50, 0.55);
+  overflow-y: auto;
+}
+
+.modal-content {
+  width: 100%;
+  max-width: 36rem;
+  max-height: calc(100vh - 2.5rem);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 1.5rem;
+  border-radius: 1rem;
+  background: #ffffff;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.15);
+}
+
+.modal-content h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.modal-state {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: #eef2f7;
+  color: #334155;
+}
+
+.card-details-fields {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.card-detail-row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.card-detail-row dt {
+  font-weight: 600;
+}
+
+.card-detail-row dd {
+  margin: 0;
+  color: #334155;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.comments-section {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+.comments-section h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+}
+
+.comments-list {
+  max-height: 14rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.comment-item {
+  margin-bottom: 0.625rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #f1f5f9;
+}
+
+.comment-item strong {
+  display: block;
+}
+
+.comment-item p {
+  margin: 0.5rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.625rem;
+  margin-top: 1rem;
+}
+
+.modal-close-button {
+  padding: 0.5rem 1rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  background: #ffffff;
+  color: #1f2937;
+  font: inherit;
+  cursor: pointer;
+}
+
+.modal-close-button:hover {
+  background: #f1f5f9;
+}
+
+.modal-close-button:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
 }

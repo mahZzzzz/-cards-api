@@ -9,6 +9,15 @@ import {
   planCardsRequest,
   sanitizeBoardError,
 } from '../src/board/board.ts'
+import {
+  assignmentDisplay,
+  formatCardDescription,
+  formatCardStatus,
+  getFocusableElements,
+  isBackdropClick,
+  isEscapeKey,
+  nextFocusIndex,
+} from '../src/board/cardDetails.ts'
 
 function card(id, status, title, description = '') {
   return { id, status, title, description }
@@ -122,4 +131,78 @@ test('My Cards status message reports empty and non-empty assigned boards', () =
     'My Cards: showing 3 assigned card(s) for account #7.',
   )
   assert.ok(MY_CARDS_UNAVAILABLE_MESSAGE.includes('sign in again'))
+})
+
+test('card details formatting mirrors read-only vanilla behavior', () => {
+  assert.equal(formatCardStatus('in_progress'), 'in progress')
+  assert.equal(formatCardStatus('review'), 'review')
+  assert.equal(formatCardDescription(''), 'No description')
+  assert.equal(formatCardDescription('توضیح فارسی'), 'توضیح فارسی')
+
+  assert.equal(assignmentDisplay(null), 'Unassigned')
+  assert.equal(
+    assignmentDisplay({ ...card(1, 'spec', 'T'), assignee_id: 7 }),
+    'Account #7',
+  )
+  assert.equal(
+    assignmentDisplay({ ...card(1, 'spec', 'T'), assignee_id: 7 }, 7),
+    'Account #7 (you)',
+  )
+  assert.equal(
+    assignmentDisplay({
+      ...card(1, 'spec', 'T'),
+      assignee: 'Legacy <b>name</b>',
+      assignee_id: 7,
+    }),
+    'Account #7 (legacy text: "Legacy <b>name</b>")',
+  )
+  assert.equal(
+    assignmentDisplay({
+      ...card(1, 'spec', 'T'),
+      assignee: 'علی',
+    }),
+    'علی',
+  )
+})
+
+test('modal keyboard helpers wrap focus and detect Escape/backdrop', () => {
+  assert.equal(nextFocusIndex(0, 0, false), -1)
+  assert.equal(nextFocusIndex(3, 0, false), 1)
+  assert.equal(nextFocusIndex(3, 2, false), 0)
+  assert.equal(nextFocusIndex(3, 0, true), 2)
+  assert.equal(nextFocusIndex(3, 2, true), 1)
+  assert.equal(nextFocusIndex(3, -1, false), 0)
+  assert.equal(nextFocusIndex(3, -1, true), 2)
+
+  assert.equal(isEscapeKey('Escape'), true)
+  assert.equal(isEscapeKey('Esc'), false)
+  assert.equal(isEscapeKey('Enter'), false)
+
+  const backdrop = {}
+  const dialog = {}
+  assert.equal(isBackdropClick(backdrop, backdrop), true)
+  assert.equal(isBackdropClick(dialog, backdrop), false)
+  assert.equal(isBackdropClick(null, backdrop), false)
+})
+
+test('modal focus containment ignores hidden controls', () => {
+  function element(attrs = {}) {
+    return {
+      hasAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(attrs, name)
+      },
+      getAttribute(name) {
+        return attrs[name] ?? null
+      },
+    }
+  }
+
+  const visible = element()
+  const hidden = element({ hidden: '' })
+  const ariaHidden = element({ 'aria-hidden': 'true' })
+  const root = {
+    querySelectorAll: () => [visible, hidden, ariaHidden],
+  }
+
+  assert.deepEqual(getFocusableElements(root), [visible])
 })

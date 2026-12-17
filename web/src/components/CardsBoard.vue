@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, nextTick, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import BoardColumn from './BoardColumn.vue'
+import CardDetailsModal from './CardDetailsModal.vue'
 import { useCardsStore } from '../stores/cards'
+import type { Card } from '../board/board'
 
 const props = withDefaults(
   defineProps<{
@@ -25,9 +27,17 @@ const {
   myCardsEnabled,
   canUseMyCards,
   filterNotice,
+  selectedCard,
+  detailsOpen,
+  cardDetailsLoadState,
+  cardDetailsError,
+  comments,
+  commentsLoadState,
+  commentsError,
 } = storeToRefs(cardsStore)
 
 const myCardsDescriptionId = 'my-cards-status'
+let lastTriggerElement: HTMLElement | null = null
 
 watch(
   () => props.currentUserId,
@@ -51,6 +61,37 @@ function onMyCardsChange(event: Event) {
   const input = event.target as HTMLInputElement
   void cardsStore.setMyCardsEnabled(input.checked).then(() => {
     input.checked = cardsStore.myCardsEnabled
+  })
+}
+
+function onCardSelect(card: Card, trigger: HTMLElement | null) {
+  lastTriggerElement =
+    trigger ??
+    (typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null)
+  void cardsStore.openCardDetails(card)
+}
+
+function closeCardDetails() {
+  const cardId = cardsStore.selectedCard?.id
+  cardsStore.closeCardDetails()
+  const trigger = lastTriggerElement
+  lastTriggerElement = null
+
+  void nextTick(() => {
+    if (trigger && trigger.isConnected) {
+      trigger.focus()
+      return
+    }
+
+    if (cardId !== undefined && typeof document !== 'undefined') {
+      const fallback = document.querySelector<HTMLElement>(
+        `[data-card-id="${cardId}"]`,
+      )
+      fallback?.focus()
+    }
   })
 }
 
@@ -112,7 +153,19 @@ onMounted(() => {
         v-for="group in groups"
         :key="group.column.status"
         :group="group"
+        @select="onCardSelect"
       />
     </div>
+    <CardDetailsModal
+      v-if="detailsOpen"
+      :card="selectedCard"
+      :details-load-state="cardDetailsLoadState"
+      :details-error="cardDetailsError"
+      :comments="comments"
+      :comments-load-state="commentsLoadState"
+      :comments-error="commentsError"
+      :viewer-id="props.currentUserId"
+      @close="closeCardDetails"
+    />
   </section>
 </template>

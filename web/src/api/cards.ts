@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   ApiClient,
   ApiOperationQuery,
   ApiOperationResponse,
@@ -9,6 +9,14 @@ export type ListCardsResponse = ApiOperationResponse<
   'list_cards_cards_get',
   200
 >
+export type GetCardResponse = ApiOperationResponse<
+  'read_card_cards__card_id__get',
+  200
+>
+export type ListCommentsResponse = ApiOperationResponse<
+  'list_comments_cards__card_id__comments_get',
+  200
+>
 
 /** GET /cards using the generated OpenAPI contract. */
 export function listCards(
@@ -16,4 +24,24 @@ export function listCards(
   query?: ListCardsQuery,
 ): Promise<ListCardsResponse> {
   return client.request<ListCardsResponse>('/cards', { query })
+}
+
+/** GET /cards/{card_id} using the generated OpenAPI contract. */
+export function getCard(
+  client: ApiClient,
+  cardId: number,
+): Promise<GetCardResponse> {
+  const encodedId = encodeURIComponent(String(cardId))
+  return client.request<GetCardResponse>(`/cards/${encodedId}`)
+}
+
+/** GET /cards/{card_id}/comments using the generated OpenAPI contract. */
+export function listComments(
+  client: ApiClient,
+  cardId: number,
+): Promise<ListCommentsResponse> {
+  const encodedId = encodeURIComponent(String(cardId))
+  return client.request<ListCommentsResponse>(
+    `/cards/${encodedId}/comments`,
+  )
 }

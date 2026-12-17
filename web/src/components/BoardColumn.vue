@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import type { BoardGroup } from '../board/board'
+import type { BoardGroup, Card } from '../board/board'
 import BoardCard from './BoardCard.vue'
 
 defineProps<{
   group: BoardGroup
 }>()
+
+const emit = defineEmits<{
+  select: [card: Card, trigger: HTMLElement | null]
+}>()
+
+function onSelect(card: Card, trigger: HTMLElement | null) {
+  emit('select', card, trigger)
+}
 </script>
 
 <template>
@@ -21,6 +29,7 @@ defineProps<{
         v-for="card in group.cards"
         :key="card.id"
         :card="card"
+        @select="onSelect"
       />
     </div>
   </section>

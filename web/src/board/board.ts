@@ -2,6 +2,7 @@ import type { ApiSchemas } from '../api/client'
 
 export type Card = ApiSchemas['CardRead']
 export type CardStatus = ApiSchemas['CardStatus']
+export type Comment = ApiSchemas['CommentRead']
 
 export interface BoardColumnDefinition {
   readonly status: CardStatus

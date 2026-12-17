@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ApiError, type ApiClient } from '../api/client'
-import { listCards } from '../api/cards'
+import { getCard, listCards, listComments } from '../api/cards'
 import { apiClient } from '../api/instance'
 import {
   groupCardsByStatus,
@@ -10,11 +10,21 @@ import {
   planCardsRequest,
   sanitizeBoardError,
   type Card,
+  type Comment,
 } from '../board/board'
 
 export type BoardLoadState = 'idle' | 'loading' | 'ready' | 'error'
+export type CardDetailsLoadState = BoardLoadState
 
 export const BOARD_LOAD_ERROR_MESSAGE = 'Could not load the cards board.'
+export const CARD_DETAILS_LOAD_ERROR_MESSAGE = 'Could not load card details.'
+export const COMMENTS_LOAD_ERROR_MESSAGE = 'Could not load comments.'
+
+function sanitizeRequestError(error: unknown, fallback: string): string {
+  return error instanceof ApiError
+    ? sanitizeBoardError(error.detail, fallback)
+    : fallback
+}
 
 export const useCardsStore = defineStore('cards', {
   state: () => ({
@@ -23,6 +33,14 @@ export const useCardsStore = defineStore('cards', {
     errorMessage: '',
     myCardsEnabled: false,
     currentUserId: null as number | null,
+    selectedCard: null as Card | null,
+    detailsOpen: false,
+    cardDetailsLoadState: 'idle' as CardDetailsLoadState,
+    cardDetailsError: '',
+    comments: [] as Comment[],
+    commentsLoadState: 'idle' as CardDetailsLoadState,
+    commentsError: '',
+    detailsRequestId: 0,
   }),
   getters: {
     groups: (state) => groupCardsByStatus(state.cards),
@@ -98,6 +116,88 @@ export const useCardsStore = defineStore('cards', {
             ? sanitizeBoardError(error.detail, BOARD_LOAD_ERROR_MESSAGE)
             : BOARD_LOAD_ERROR_MESSAGE
       }
+    },
+    /**
+     * Read-only card selection. Details and comments are fetched through the
+     * typed client without touching `cards`, the board order or My Cards, so
+     * opening and closing the dialog never reloads or reorders the board.
+     */
+    async openCardDetails(
+      card: Card,
+      client: ApiClient = apiClient,
+    ): Promise<void> {
+      const cardId = card.id
+      const requestId = this.detailsRequestId + 1
+      this.detailsRequestId = requestId
+      this.selectedCard = card
+      this.detailsOpen = true
+      this.cardDetailsLoadState = 'loading'
+      this.cardDetailsError = ''
+      this.comments = []
+      this.commentsLoadState = 'loading'
+      this.commentsError = ''
+
+      const isCurrentRequest = () =>
+        this.detailsRequestId === requestId && this.detailsOpen
+
+      const loadDetails = async () => {
+        try {
+          const details = await getCard(client, cardId)
+
+          if (!isCurrentRequest()) {
+            return
+          }
+
+          this.selectedCard = details
+          this.cardDetailsLoadState = 'ready'
+        } catch (error) {
+          if (!isCurrentRequest()) {
+            return
+          }
+
+          this.cardDetailsLoadState = 'error'
+          this.cardDetailsError = sanitizeRequestError(
+            error,
+            CARD_DETAILS_LOAD_ERROR_MESSAGE,
+          )
+        }
+      }
+
+      const loadComments = async () => {
+        try {
+          const comments = await listComments(client, cardId)
+
+          if (!isCurrentRequest()) {
+            return
+          }
+
+          this.comments = comments
+          this.commentsLoadState = 'ready'
+        } catch (error) {
+          if (!isCurrentRequest()) {
+            return
+          }
+
+          this.commentsLoadState = 'error'
+          this.commentsError = sanitizeRequestError(
+            error,
+            COMMENTS_LOAD_ERROR_MESSAGE,
+          )
+        }
+      }
+
+      await Promise.all([loadDetails(), loadComments()])
+    },
+    closeCardDetails(): void {
+      // Invalidate any in-flight details/comments response before clearing.
+      this.detailsRequestId += 1
+      this.detailsOpen = false
+      this.selectedCard = null
+      this.cardDetailsLoadState = 'idle'
+      this.cardDetailsError = ''
+      this.comments = []
+      this.commentsLoadState = 'idle'
+      this.commentsError = ''
     },
   },
 })
