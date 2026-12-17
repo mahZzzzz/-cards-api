@@ -1834,3 +1834,498 @@ test('renders admin-only Delete, assignment controls and escaped comment states'
   assert.ok(saving.includes('&lt;img src=x onerror=alert(1)&gt;'))
   assert.ok(!saving.includes('<img'))
 })
+
+test('store creates a card through typed POST /cards, refreshes All Cards and announces success', async () => {
+  const existing = {
+    id: 1,
+    status: 'spec',
+    title: 'Existing',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const created = {
+    id: 2,
+    status: 'spec',
+    title: 'کارت جدید\u200c',
+    description: 'توضیح فارسی\u200c',
+    assignee: null,
+    assignee_id: null,
+  }
+  const requests = []
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      requests.push({ url: target, init })
+
+      if (target === 'http://cards.test/cards' && method === 'POST') {
+        return jsonResponse(created, 201)
+      }
+      if (target === 'http://cards.test/cards' && method === 'GET') {
+        return jsonResponse([existing, created])
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [existing] })
+  store.openCreateCard()
+
+  assert.equal(store.createOpen, true)
+  const ok = await store.createCard(
+    {
+      title: '  کارت جدید\u200c  ',
+      description: '  توضیح فارسی\u200c  ',
+    },
+    client,
+  )
+
+  assert.equal(ok, true)
+  assert.deepEqual(
+    requests.map((request) => [request.init.method ?? 'GET', request.url]),
+    [
+      ['POST', 'http://cards.test/cards'],
+      ['GET', 'http://cards.test/cards'],
+    ],
+  )
+  const payload = requestBody(requests[0])
+  assert.deepEqual(payload, {
+    title: 'کارت جدید\u200c',
+    description: 'توضیح فارسی\u200c',
+  })
+  assert.deepEqual(Object.keys(payload).sort(), ['description', 'title'])
+  assert.equal(store.createOpen, false)
+  assert.equal(store.createMutationState, 'idle')
+  assert.equal(store.createError, '')
+  assert.equal(store.createSuccessMessage, 'Card created.')
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [1, 2],
+  )
+  assert.equal(store.myCardsEnabled, false)
+})
+
+test('successful creation refreshes My Cards with the active filter intact', async () => {
+  const mine = {
+    id: 3,
+    status: 'spec',
+    title: 'Mine',
+    description: '',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const created = {
+    id: 4,
+    status: 'spec',
+    title: 'Unassigned new',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const requests = []
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      requests.push({ url: target, init })
+
+      if (target === 'http://cards.test/cards' && method === 'POST') {
+        return jsonResponse(created, 201)
+      }
+      if (
+        target === 'http://cards.test/cards?assignee=7' &&
+        method === 'GET'
+      ) {
+        return jsonResponse([mine])
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.$patch({
+    loadState: 'ready',
+    cards: [mine],
+    myCardsEnabled: true,
+  })
+  store.openCreateCard()
+
+  assert.equal(
+    await store.createCard({ title: 'Unassigned new', description: '' }, client),
+    true,
+  )
+
+  const getRequests = requests.filter(
+    (request) => (request.init.method ?? 'GET') === 'GET',
+  )
+  assert.equal(getRequests.length, 1)
+  assert.equal(getRequests[0].url, 'http://cards.test/cards?assignee=7')
+  assert.equal(store.myCardsEnabled, true)
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [3],
+  )
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #7.',
+  )
+  assert.equal(store.createSuccessMessage, 'Card created.')
+})
+
+test('create validation failures keep the form open and make no request', async () => {
+  let requests = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      requests += 1
+      throw new Error('Unexpected request')
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [] })
+  store.openCreateCard()
+
+  assert.equal(
+    await store.createCard({ title: '   ', description: 'ok' }, client),
+    false,
+  )
+  assert.equal(requests, 0)
+  assert.equal(store.createOpen, true)
+  assert.equal(store.createMutationState, 'idle')
+  assert.equal(
+    store.createError,
+    'Please check the title and description lengths.',
+  )
+  assert.equal(store.createErrorField, 'title')
+  assert.equal(store.createSuccessMessage, '')
+
+  assert.equal(
+    await store.createCard(
+      { title: 'Valid', description: 'y'.repeat(1001) },
+      client,
+    ),
+    false,
+  )
+  assert.equal(requests, 0)
+  assert.equal(store.createErrorField, 'description')
+  assert.equal(store.cards.length, 0)
+})
+
+test('concurrent create calls send one POST and closing is blocked while saving', async () => {
+  const created = {
+    id: 5,
+    status: 'spec',
+    title: 'Once',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  let postCount = 0
+  let getCount = 0
+  let releasePost
+  const pendingPost = new Promise((resolve) => {
+    releasePost = resolve
+  })
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards' && method === 'POST') {
+        postCount += 1
+        return pendingPost
+      }
+      if (target === 'http://cards.test/cards' && method === 'GET') {
+        getCount += 1
+        return jsonResponse([created])
+      }
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [] })
+  store.openCreateCard()
+
+  const first = store.createCard({ title: 'Once', description: '' }, client)
+  assert.equal(store.createMutationState, 'saving')
+  store.closeCreateCard()
+  assert.equal(store.createOpen, true)
+
+  const second = await store.createCard(
+    { title: 'Again', description: '' },
+    client,
+  )
+  assert.equal(second, false)
+  assert.equal(postCount, 1)
+
+  releasePost(jsonResponse(created, 201))
+  assert.equal(await first, true)
+  assert.equal(postCount, 1)
+  assert.equal(getCount, 1)
+  assert.equal(store.createMutationState, 'idle')
+})
+
+test('creation supports admin, member and agent roles without a local admin gate', async () => {
+  for (const role of ['admin', 'member', 'agent']) {
+    const created = {
+      id: 6,
+      status: 'spec',
+      title: `Role ${role}`,
+      description: '',
+      assignee: null,
+      assignee_id: null,
+    }
+    let posted = false
+    const client = createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: async (url, init) => {
+        const target = String(url)
+        const method = init.method ?? 'GET'
+        if (target === 'http://cards.test/cards' && method === 'POST') {
+          posted = true
+          return jsonResponse(created, 201)
+        }
+        if (target === 'http://cards.test/cards' && method === 'GET') {
+          return jsonResponse([created])
+        }
+        throw new Error(`Unexpected request: ${method} ${target}`)
+      },
+    })
+    const store = useFreshStore()
+    store.setCurrentRole(role)
+    store.$patch({ loadState: 'ready', cards: [] })
+    store.openCreateCard()
+
+    assert.equal(
+      await store.createCard({ title: `Role ${role}`, description: '' }, client),
+      true,
+    )
+    assert.equal(posted, true)
+    assert.equal(store.createSuccessMessage, 'Card created.')
+  }
+})
+
+test('creation surfaces sanitized server validation, permission and transport errors', async () => {
+  const existing = {
+    id: 7,
+    status: 'spec',
+    title: 'Existing',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const makeClient = (postResponse, onGet) =>
+    createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: async (url, init) => {
+        const target = String(url)
+        const method = init.method ?? 'GET'
+        if (target === 'http://cards.test/cards' && method === 'POST') {
+          return postResponse()
+        }
+        if (target === 'http://cards.test/cards' && method === 'GET') {
+          onGet?.()
+          return jsonResponse([])
+        }
+        throw new Error(`Unexpected request: ${method} ${target}`)
+      },
+    })
+
+  const validationStore = useFreshStore()
+  validationStore.$patch({ loadState: 'ready', cards: [existing] })
+  validationStore.openCreateCard()
+  let validationGets = 0
+  const validationClient = makeClient(
+    () =>
+      jsonResponse(
+        {
+          detail: [
+            { msg: 'Text cannot be empty <b>\u0000' },
+            { msg: 'Bad length' },
+          ],
+        },
+        422,
+      ),
+    () => {
+      validationGets += 1
+    },
+  )
+  assert.equal(
+    await validationStore.createCard(
+      { title: 'Valid', description: '' },
+      validationClient,
+    ),
+    false,
+  )
+  assert.equal(
+    validationStore.createError,
+    'Text cannot be empty <b>; Bad length',
+  )
+  assert.equal(validationStore.createOpen, true)
+  assert.equal(validationStore.createMutationState, 'idle')
+  assert.equal(validationStore.createSuccessMessage, '')
+  assert.equal(validationGets, 0)
+  assert.deepEqual(validationStore.cards, [existing])
+
+  const permissionStore = useFreshStore()
+  permissionStore.$patch({ loadState: 'ready', cards: [existing] })
+  permissionStore.openCreateCard()
+  let permissionGets = 0
+  const permissionClient = makeClient(
+    () => jsonResponse({ detail: 'Sign in required <i>x</i>' }, 403),
+    () => {
+      permissionGets += 1
+    },
+  )
+  assert.equal(
+    await permissionStore.createCard(
+      { title: 'Valid', description: '' },
+      permissionClient,
+    ),
+    false,
+  )
+  assert.equal(permissionStore.createError, 'Sign in required <i>x</i>')
+  assert.equal(permissionStore.createOpen, true)
+  assert.equal(permissionGets, 0)
+  assert.deepEqual(permissionStore.cards, [existing])
+
+  const serverStore = useFreshStore()
+  serverStore.$patch({ loadState: 'ready', cards: [existing] })
+  serverStore.openCreateCard()
+  const serverClient = makeClient(() =>
+    jsonResponse({ detail: 'Traceback secret token=abc' }, 500),
+  )
+  assert.equal(
+    await serverStore.createCard({ title: 'Valid', description: '' }, serverClient),
+    false,
+  )
+  assert.equal(serverStore.createError, 'Could not create the card.')
+  assert.ok(!serverStore.createError.includes('secret'))
+
+  const networkClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed: token=secret')
+    },
+  })
+  const networkStore = useFreshStore()
+  networkStore.$patch({ loadState: 'ready', cards: [existing] })
+  networkStore.openCreateCard()
+  assert.equal(
+    await networkStore.createCard(
+      { title: 'Valid', description: '' },
+      networkClient,
+    ),
+    false,
+  )
+  assert.equal(networkStore.createError, 'Could not create the card.')
+  assert.ok(!networkStore.createError.includes('secret'))
+})
+
+test('create modal open and close reset feedback and refuse closing while saving', () => {
+  const store = useFreshStore()
+  store.$patch({
+    createSuccessMessage: 'Card created.',
+    createError: 'Old error',
+    createErrorField: 'title',
+  })
+
+  store.openCreateCard()
+  assert.equal(store.createOpen, true)
+  assert.equal(store.createError, '')
+  assert.equal(store.createErrorField, null)
+  assert.equal(store.createSuccessMessage, '')
+
+  store.$patch({ createMutationState: 'saving' })
+  store.closeCreateCard()
+  assert.equal(store.createOpen, true)
+
+  store.$patch({ createMutationState: 'idle' })
+  store.closeCreateCard()
+  assert.equal(store.createOpen, false)
+})
+
+test('renders an accessible Create Card control, modal form and success/error feedback', async () => {
+  const board = await renderBoard({ loadState: 'ready', cards: [] })
+  assert.ok(board.includes('>Create Card</button>'))
+  assert.ok(board.includes('aria-haspopup="dialog"'))
+  assert.ok(!board.includes('role="dialog"'))
+
+  const html = await renderBoard({
+    loadState: 'ready',
+    cards: [],
+    createOpen: true,
+    createMutationState: 'idle',
+    createError: '<img src=x onerror=alert(1)>',
+    createErrorField: 'title',
+  })
+  assert.ok(html.includes('role="dialog"'))
+  assert.ok(html.includes('aria-modal="true"'))
+  assert.ok(html.includes('aria-labelledby="create-card-modal-title"'))
+  assert.ok(html.includes('id="create-card-modal-title"'))
+  assert.ok(html.includes('>Create New Card</h2>'))
+  assert.ok(html.includes('<label for="create-card-title">Title</label>'))
+  assert.ok(
+    html.includes('<label for="create-card-description">Description</label>'),
+  )
+  const titleInput =
+    html.match(/<input[^>]*id="create-card-title"[^>]*>/)?.[0] ?? ''
+  assert.ok(titleInput.includes('type="text"'))
+  assert.ok(titleInput.includes('dir="auto"'))
+  assert.ok(titleInput.includes('maxlength="100"'))
+  assert.ok(/\brequired\b/.test(titleInput))
+  assert.ok(/\bautofocus\b/.test(titleInput))
+  assert.ok(titleInput.includes('aria-invalid="true"'))
+  assert.ok(titleInput.includes('aria-describedby="create-card-error"'))
+  const description =
+    html.match(/<textarea[^>]*id="create-card-description"[^>]*>/)?.[0] ?? ''
+  assert.ok(description.includes('dir="auto"'))
+  assert.ok(description.includes('maxlength="1000"'))
+  assert.ok(!html.includes('create-card-status'))
+  assert.ok(!html.includes('create-card-assignee'))
+  assert.ok(html.includes('role="alert"'))
+  assert.ok(html.includes('tabindex="-1"'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'))
+  assert.ok(!html.includes('<img'))
+  assert.ok(html.includes('>Cancel</button>'))
+  assert.ok(html.includes('>Create Card</button>'))
+
+  const saving = await renderBoard({
+    loadState: 'ready',
+    cards: [],
+    createOpen: true,
+    createMutationState: 'saving',
+  })
+  assert.ok(saving.includes('aria-busy="true"'))
+  assert.ok(saving.includes('>Creating...</button>'))
+  assert.match(
+    saving,
+    /<input[^>]*id="create-card-title"[^>]*\bdisabled\b/,
+  )
+  assert.match(
+    saving,
+    /<textarea[^>]*id="create-card-description"[^>]*\bdisabled\b/,
+  )
+  assert.match(saving, /<button[^>]*>Cancel<\/button>/)
+  const cancelButton =
+    saving.match(/<button[^>]*>Cancel<\/button>/)?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(cancelButton))
+  const submitButton =
+    saving.match(/<button[^>]*>Creating\.\.\.<\/button>/)?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(submitButton))
+
+  const success = await renderBoard({
+    loadState: 'ready',
+    cards: [],
+    createSuccessMessage: 'Card created.',
+  })
+  assert.ok(success.includes('role="status"'))
+  assert.ok(success.includes('aria-live="polite"'))
+  assert.ok(success.includes('>Card created.</p>'))
+  assert.ok(!success.includes('role="dialog"'))
+})

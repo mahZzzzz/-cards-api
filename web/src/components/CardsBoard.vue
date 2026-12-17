@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import BoardColumn from './BoardColumn.vue'
+import CardCreateModal from './CardCreateModal.vue'
 import CardDetailsModal from './CardDetailsModal.vue'
 import { useCardsStore } from '../stores/cards'
 import type { Card } from '../board/board'
+import type { CardCreateFields } from '../board/cardCreate'
 import type {
   AssignmentSaveInput,
   CardEditFields,
@@ -42,6 +44,11 @@ const {
   cardDetailsError,
   cardMutationState,
   cardMutationError,
+  createOpen,
+  createMutationState,
+  createError,
+  createErrorField,
+  createSuccessMessage,
   comments,
   commentsLoadState,
   commentsError,
@@ -50,7 +57,14 @@ const {
 } = storeToRefs(cardsStore)
 
 const myCardsDescriptionId = 'my-cards-status'
+const createCardButtonRef = ref<HTMLButtonElement | null>(null)
 let lastTriggerElement: HTMLElement | null = null
+
+watch(createOpen, (open, wasOpen) => {
+  if (wasOpen && !open) {
+    void nextTick(() => createCardButtonRef.value?.focus())
+  }
+})
 
 watch(
   () => props.currentUserId,
@@ -79,6 +93,18 @@ watch(
   },
   { immediate: true },
 )
+
+function openCreateCard() {
+  cardsStore.openCreateCard()
+}
+
+function closeCreateCard() {
+  cardsStore.closeCreateCard()
+}
+
+function onCreateCard(fields: CardCreateFields) {
+  void cardsStore.createCard(fields)
+}
 
 function onMyCardsChange(event: Event) {
   const input = event.target as HTMLInputElement
@@ -185,7 +211,22 @@ onMounted(() => {
       >
         {{ filterNotice }}
       </p>
+      <button
+        ref="createCardButtonRef"
+        type="button"
+        class="modal-close-button modal-primary-button board-create-button"
+        aria-haspopup="dialog"
+        @click="openCreateCard"
+      >Create Card</button>
     </div>
+    <p
+      v-if="createSuccessMessage"
+      class="board-state board-create-success"
+      role="status"
+      aria-live="polite"
+    >
+      {{ createSuccessMessage }}
+    </p>
     <p
       v-if="loadState === 'idle' || loadState === 'loading'"
       class="board-state"
@@ -215,6 +256,14 @@ onMounted(() => {
         @select="onCardSelect"
       />
     </div>
+    <CardCreateModal
+      v-if="createOpen"
+      :mutation-state="createMutationState"
+      :mutation-error="createError"
+      :error-field="createErrorField"
+      @close="closeCreateCard"
+      @submit="onCreateCard"
+    />
     <CardDetailsModal
       v-if="detailsOpen"
       :card="selectedCard"

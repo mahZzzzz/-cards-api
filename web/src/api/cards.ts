@@ -10,6 +10,13 @@ export type ListCardsResponse = ApiOperationResponse<
   'list_cards_cards_get',
   200
 >
+export type CreateCardRequest = ApiOperationRequestBody<
+  'create_card_cards_post'
+>
+export type CreateCardResponse = ApiOperationResponse<
+  'create_card_cards_post',
+  201
+>
 export type GetCardResponse = ApiOperationResponse<
   'read_card_cards__card_id__get',
   200
@@ -43,6 +50,17 @@ export function listCards(
   query?: ListCardsQuery,
 ): Promise<ListCardsResponse> {
   return client.request<ListCardsResponse>('/cards', { query })
+}
+
+/** POST /cards using the generated OpenAPI contract. */
+export function createCard(
+  client: ApiClient,
+  card: CreateCardRequest,
+): Promise<CreateCardResponse> {
+  return client.request<CreateCardResponse>('/cards', {
+    method: 'POST',
+    body: card,
+  })
 }
 
 /** GET /cards/{card_id} using the generated OpenAPI contract. */

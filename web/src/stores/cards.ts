@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ApiError, type ApiClient } from '../api/client'
 import {
+  createCard as postCard,
   createComment as postComment,
   deleteCard as removeCard,
   getCard,
@@ -20,6 +21,11 @@ import {
   type Card,
   type Comment,
 } from '../board/board'
+import {
+  planCardCreate,
+  type CardCreateField,
+  type CardCreateFields,
+} from '../board/cardCreate'
 import {
   assignmentClearPlan,
   assignmentSavePlan,
@@ -50,6 +56,8 @@ export const BLOCKED_STAGE_MESSAGE =
   'You cannot move this card to the next stage.'
 export const ASSIGNMENT_SAVE_ERROR_MESSAGE = 'The assignment was not saved.'
 export const COMMENT_CREATE_ERROR_MESSAGE = 'Could not add the comment.'
+export const CARD_CREATE_ERROR_MESSAGE = 'Could not create the card.'
+export const CARD_CREATED_MESSAGE = 'Card created.'
 export const DELETE_CARD_ERROR_MESSAGE = 'Could not delete the card.'
 export const DELETE_CARD_FORBIDDEN_MESSAGE =
   'You do not have permission to delete cards.'
@@ -100,6 +108,12 @@ export const useCardsStore = defineStore('cards', {
     cardMutationState: 'idle' as CardMutationState,
     cardMutationError: '',
     mutationRequestId: 0,
+    createOpen: false,
+    createMutationState: 'idle' as CardMutationState,
+    createError: '',
+    createErrorField: null as CardCreateField | null,
+    createSuccessMessage: '',
+    createRequestId: 0,
     comments: [] as Comment[],
     commentsLoadState: 'idle' as CardDetailsLoadState,
     commentsError: '',
@@ -188,6 +202,89 @@ export const useCardsStore = defineStore('cards', {
           error instanceof ApiError
             ? sanitizeBoardError(error.detail, BOARD_LOAD_ERROR_MESSAGE)
             : BOARD_LOAD_ERROR_MESSAGE
+      }
+    },
+    openCreateCard(): void {
+      this.createOpen = true
+      this.createError = ''
+      this.createErrorField = null
+      this.createSuccessMessage = ''
+    },
+    closeCreateCard(): void {
+      if (this.createMutationState === 'saving') {
+        return
+      }
+
+      this.createOpen = false
+      this.createError = ''
+      this.createErrorField = null
+    },
+    /**
+     * Validate locally, submit through the typed POST /cards wrapper, then
+     * refresh the board with the active All Cards/My Cards plan. A saving
+     * guard prevents accidental duplicate creation while the request and
+     * refresh are in flight.
+     */
+    async createCard(
+      input: CardCreateFields | unknown,
+      client: ApiClient = apiClient,
+    ): Promise<boolean> {
+      if (this.createMutationState === 'saving') {
+        return false
+      }
+
+      const fields: CardCreateFields =
+        typeof input === 'object' && input !== null
+          ? (input as CardCreateFields)
+          : {}
+      const plan = planCardCreate(fields)
+
+      if (!plan.ok) {
+        this.createRequestId += 1
+        this.createMutationState = 'idle'
+        this.createError = plan.message
+        this.createErrorField = plan.field
+        this.createSuccessMessage = ''
+        return false
+      }
+
+      const requestId = this.createRequestId + 1
+      this.createRequestId = requestId
+      this.createMutationState = 'saving'
+      this.createError = ''
+      this.createErrorField = null
+      this.createSuccessMessage = ''
+
+      try {
+        await postCard(client, plan.payload)
+
+        if (this.createRequestId === requestId) {
+          this.createOpen = false
+          this.createError = ''
+          this.createErrorField = null
+          this.createSuccessMessage = CARD_CREATED_MESSAGE
+        }
+
+        // Keep the active filter by reusing loadBoard's current plan.
+        await this.loadBoard(client)
+
+        if (this.createRequestId === requestId) {
+          this.createMutationState = 'idle'
+        }
+
+        return true
+      } catch (error) {
+        if (this.createRequestId === requestId) {
+          this.createMutationState = 'idle'
+          this.createError = sanitizeMutationError(
+            error,
+            CARD_CREATE_ERROR_MESSAGE,
+          )
+          this.createErrorField = null
+          this.createSuccessMessage = ''
+        }
+
+        return false
       }
     },
     /**

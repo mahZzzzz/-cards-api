@@ -63,6 +63,17 @@ body {
   font-size: 0.9rem;
 }
 
+.board-create-button {
+  margin-left: auto;
+}
+
+.board-create-success {
+  margin-bottom: 1rem;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+}
+
 .board-state {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -231,6 +242,11 @@ body {
 
 .card-mutation-error {
   margin-top: 1rem;
+}
+
+.card-create-modal [role="alert"]:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
 }
 
 .comments-section {

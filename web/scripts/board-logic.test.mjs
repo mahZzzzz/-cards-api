@@ -32,6 +32,10 @@ import {
   planCardEdit,
   planCommentCreate,
 } from '../src/board/cardDetails.ts'
+import {
+  CARD_CREATE_VALIDATION_MESSAGE,
+  planCardCreate,
+} from '../src/board/cardCreate.ts'
 
 function card(id, status, title, description = '') {
   return { id, status, title, description }
@@ -509,6 +513,61 @@ test('comment validation trims Persian text and enforces backend bounds', () => 
     ok: false,
     message: COMMENT_TOO_LONG_MESSAGE,
   })
+})
+
+test('card creation trims title and description while preserving Persian and ZWNJ', () => {
+  assert.deepEqual(
+    planCardCreate({
+      title: '  کارت فارسی\u200c  ',
+      description: '  توضیح فارسی\u200c  ',
+    }),
+    {
+      ok: true,
+      payload: {
+        title: 'کارت فارسی\u200c',
+        description: 'توضیح فارسی\u200c',
+      },
+    },
+  )
+  assert.deepEqual(planCardCreate({ title: 'Card', description: '' }), {
+    ok: true,
+    payload: { title: 'Card', description: '' },
+  })
+  assert.deepEqual(planCardCreate({ title: 'Card' }), {
+    ok: true,
+    payload: { title: 'Card', description: '' },
+  })
+  assert.deepEqual(
+    planCardCreate({ title: 'x'.repeat(100), description: 'y'.repeat(1000) }),
+    {
+      ok: true,
+      payload: { title: 'x'.repeat(100), description: 'y'.repeat(1000) },
+    },
+  )
+})
+
+test('card creation validates required title and backend length bounds', () => {
+  for (const fields of [
+    { title: '', description: 'ok' },
+    { title: '   \n\t', description: 'ok' },
+    { title: null, description: 'ok' },
+    { title: 'x'.repeat(101), description: 'ok' },
+  ]) {
+    assert.deepEqual(planCardCreate(fields), {
+      ok: false,
+      field: 'title',
+      message: CARD_CREATE_VALIDATION_MESSAGE,
+    })
+  }
+
+  assert.deepEqual(
+    planCardCreate({ title: 'ok', description: 'y'.repeat(1001) }),
+    {
+      ok: false,
+      field: 'description',
+      message: CARD_CREATE_VALIDATION_MESSAGE,
+    },
+  )
 })
 
 test('deletion is admin-only and requires explicit confirmation', () => {
