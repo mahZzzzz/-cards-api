@@ -505,3 +505,136 @@ body {
   margin: 0.75rem 0 0;
   color: #475569;
 }
+
+/* B2.4a: Read-only Board Assistant panel and proposal preview. */
+.assistant-section {
+  margin: 1.5rem 0;
+  padding: 1.25rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+}
+
+.assistant-section h2 {
+  margin-top: 0;
+  font-size: 1.25rem;
+}
+
+.assistant-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 7.5rem;
+  max-height: 22rem;
+  margin: 1rem 0;
+  padding: 1rem;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.5rem;
+}
+
+.assistant-empty-state {
+  margin: 0;
+  color: #475569;
+}
+
+.assistant-message {
+  max-width: 85%;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-message.user {
+  align-self: flex-end;
+  background: #635bdb;
+  color: #ffffff;
+}
+
+.assistant-message.bot {
+  align-self: flex-start;
+  background: #e9edf5;
+  color: #243047;
+}
+
+#assistant-chat-form label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+.assistant-input-row {
+  display: flex;
+  gap: 0.75rem;
+}
+
+#assistant-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  font: inherit;
+}
+
+#assistant-input:disabled,
+#assistant-send-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+#assistant-send-btn {
+  padding: 0.75rem 1.5rem;
+  border-radius: 0.5rem;
+  font: inherit;
+}
+
+.assistant-status {
+  min-height: 1.25rem;
+  margin: 0.75rem 0 0;
+  color: #475569;
+}
+
+.assistant-status.board-state-error {
+  color: #991b1b;
+}
+
+.assistant-proposal {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 1rem;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #635bdb;
+  border-radius: 0.5rem;
+}
+
+.assistant-proposal h4 {
+  margin: 0 0 0.5rem;
+  color: #1e293b;
+}
+
+.assistant-proposal p {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.assistant-proposal .assistant-proposal-note {
+  margin-top: 0.625rem;
+  color: #475569;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 600px) {
+  .assistant-input-row {
+    flex-direction: column;
+  }
+
+  #assistant-send-btn {
+    width: 100%;
+  }
+}

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "test": "node --test scripts/board-logic.test.mjs scripts/board-ui.test.mjs scripts/prd-logic.test.mjs scripts/prd-ui.test.mjs",
+    "test": "node --test scripts/board-logic.test.mjs scripts/board-ui.test.mjs scripts/prd-logic.test.mjs scripts/prd-ui.test.mjs scripts/assistant-logic.test.mjs scripts/assistant-ui.test.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "openapi:export": "python scripts/export_openapi.py",
     "openapi:types": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
