@@ -4,8 +4,11 @@ import type { Card, Comment } from '../board/board'
 import type { CardDetailsLoadState, CardMutationState } from '../stores/cards'
 import {
   assignmentDisplay,
+  canDeleteCards,
   CARD_DESCRIPTION_MAX_LENGTH,
   CARD_TITLE_MAX_LENGTH,
+  COMMENT_MAX_LENGTH,
+  confirmCardDelete,
   formatCardDescription,
   formatCardStatus,
   getFocusableElements,
@@ -13,6 +16,7 @@ import {
   isEscapeKey,
   nextFocusIndex,
   nextStageAction,
+  type AssignmentSaveInput,
   type CardEditFields,
   type UserRole,
 } from '../board/cardDetails'
@@ -28,6 +32,8 @@ const props = withDefaults(
     comments: readonly Comment[]
     commentsLoadState: CardDetailsLoadState
     commentsError: string
+    commentMutationState?: CardMutationState
+    commentMutationError?: string
     viewerId?: number | null
     viewerRole?: UserRole | null
   }>(),
@@ -35,6 +41,8 @@ const props = withDefaults(
     editOpen: false,
     mutationState: 'idle',
     mutationError: '',
+    commentMutationState: 'idle',
+    commentMutationError: '',
     viewerId: null,
     viewerRole: null,
   },
@@ -46,12 +54,20 @@ const emit = defineEmits<{
   cancelEdit: []
   saveEdit: [fields: CardEditFields]
   nextStage: []
+  saveAssignment: [fields: AssignmentSaveInput]
+  assignToMe: []
+  removeAssignment: []
+  addComment: [text: string]
+  delete: []
 }>()
 
 const dialogRef = ref<HTMLElement | null>(null)
 const closeButtonRef = ref<HTMLButtonElement | null>(null)
 const editTitle = ref('')
 const editDescription = ref('')
+const assigneeText = ref('')
+const assigneeId = ref('')
+const commentText = ref('')
 
 watch(
   [() => props.editOpen, () => props.card],
@@ -64,7 +80,36 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => props.card,
+  (card) => {
+    assigneeText.value = card?.assignee ?? ''
+    assigneeId.value =
+      card?.assignee_id === null || card?.assignee_id === undefined
+        ? ''
+        : String(card.assignee_id)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.commentMutationState,
+  (state, previousState) => {
+    if (
+      previousState === 'saving' &&
+      state === 'idle' &&
+      !props.commentMutationError
+    ) {
+      commentText.value = ''
+    }
+  },
+)
+
 const isSaving = computed(() => props.mutationState === 'saving')
+const isCommentSaving = computed(() => props.commentMutationState === 'saving')
+const assignmentDisplayText = computed(() =>
+  assignmentDisplay(props.card, props.viewerId),
+)
 
 const nextStageDecision = computed(() =>
   props.card ? nextStageAction(props.viewerRole, props.card.status) : null,
@@ -83,6 +128,21 @@ const showNextStage = computed(
     props.card !== null &&
     !props.editOpen &&
     nextStageDecision.value?.visible === true,
+)
+
+const showAssignment = computed(
+  () =>
+    props.detailsLoadState === 'ready' &&
+    props.card !== null &&
+    !props.editOpen,
+)
+
+const showDelete = computed(
+  () =>
+    props.detailsLoadState === 'ready' &&
+    props.card !== null &&
+    !props.editOpen &&
+    canDeleteCards(props.viewerRole),
 )
 
 const nextStageTitle = computed(
@@ -106,6 +166,62 @@ function requestNextStage() {
   }
 
   emit('nextStage')
+}
+
+function submitAssignment() {
+  if (isSaving.value) {
+    return
+  }
+
+  emit('saveAssignment', {
+    text: assigneeText.value,
+    accountIdRaw: assigneeId.value,
+    originalText: props.card?.assignee ?? '',
+    originalAccountId: props.card?.assignee_id ?? null,
+  })
+}
+
+function requestAssignToMe() {
+  if (isSaving.value) {
+    return
+  }
+
+  emit('assignToMe')
+}
+
+function requestRemoveAssignment() {
+  if (isSaving.value) {
+    return
+  }
+
+  emit('removeAssignment')
+}
+
+function submitComment() {
+  if (isCommentSaving.value) {
+    return
+  }
+
+  emit('addComment', commentText.value)
+}
+
+function requestDelete() {
+  if (isSaving.value || !showDelete.value) {
+    return
+  }
+
+  const browserConfirm =
+    typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? (message: string) => window.confirm(message)
+      : typeof globalThis.confirm === 'function'
+        ? (message: string) => globalThis.confirm(message)
+        : null
+
+  if (!confirmCardDelete(browserConfirm)) {
+    return
+  }
+
+  emit('delete')
 }
 
 function requestClose() {
@@ -259,9 +375,66 @@ onBeforeUnmount(() => {
         </div>
         <div class="card-detail-row">
           <dt>Assigned to</dt>
-          <dd dir="auto">{{ assignmentDisplay(card, viewerId) }}</dd>
+          <dd dir="auto">{{ assignmentDisplayText }}</dd>
         </div>
       </dl>
+      <section
+        v-if="showAssignment && card"
+        class="assignment-section"
+        aria-labelledby="card-assignment-title"
+      >
+        <h3 id="card-assignment-title">Card Assignment</h3>
+        <p class="assignment-hint">
+          Use one form at a time: a free-text name or a numeric account ID.
+          Setting one clears the other.
+        </p>
+
+        <label for="assignee-input">Assign by name (free text):</label>
+        <input
+          id="assignee-input"
+          v-model="assigneeText"
+          type="text"
+          dir="auto"
+          maxlength="100"
+          placeholder="Enter a person's name"
+          :disabled="isSaving"
+        />
+
+        <label for="assignee-id-input">Assign by account ID:</label>
+        <input
+          id="assignee-id-input"
+          v-model="assigneeId"
+          type="number"
+          min="1"
+          step="1"
+          placeholder="Account ID, e.g. 4"
+          :disabled="isSaving"
+        />
+
+        <div class="assignment-actions">
+          <button
+            id="save-assignee-btn"
+            type="button"
+            class="modal-close-button modal-primary-button"
+            :disabled="isSaving"
+            @click="submitAssignment"
+          >Save Assignment</button>
+          <button
+            id="assign-me-btn"
+            type="button"
+            class="modal-close-button"
+            :disabled="isSaving"
+            @click="requestAssignToMe"
+          >Assign to me</button>
+          <button
+            id="remove-assignee-btn"
+            type="button"
+            class="modal-close-button"
+            :disabled="isSaving"
+            @click="requestRemoveAssignment"
+          >Remove Assignment</button>
+        </div>
+      </section>
 
       <p
         v-if="mutationError"
@@ -311,6 +484,34 @@ onBeforeUnmount(() => {
             <p dir="auto">{{ comment.text }}</p>
           </li>
         </ul>
+
+        <form class="comment-form" @submit.prevent="submitComment">
+          <label for="comment-text">Comment</label>
+          <textarea
+            id="comment-text"
+            v-model="commentText"
+            dir="auto"
+            placeholder="Write a comment..."
+            required
+            :maxlength="COMMENT_MAX_LENGTH"
+            :disabled="isCommentSaving"
+          ></textarea>
+          <p
+            v-if="commentMutationError"
+            class="modal-state board-state-error card-mutation-error"
+            role="alert"
+          >
+            {{ commentMutationError }}
+          </p>
+          <div class="comment-actions">
+            <button
+              id="add-comment-btn"
+              type="submit"
+              class="modal-close-button modal-primary-button"
+              :disabled="isCommentSaving"
+            >{{ isCommentSaving ? 'Adding...' : 'Add Comment' }}</button>
+          </div>
+        </form>
       </section>
 
       <div class="modal-actions">
@@ -329,6 +530,14 @@ onBeforeUnmount(() => {
           :disabled="isSaving"
           @click="requestNextStage"
         >Next Stage</button>
+        <button
+          v-if="showDelete"
+          id="delete-card-btn"
+          type="button"
+          class="modal-close-button modal-action-button modal-danger-button"
+          :disabled="isSaving"
+          @click="requestDelete"
+        >Delete</button>
         <button
           ref="closeButtonRef"
           type="button"

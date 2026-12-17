@@ -10,8 +10,17 @@ import {
   sanitizeBoardError,
 } from '../src/board/board.ts'
 import {
+  assignmentClearPlan,
   assignmentDisplay,
+  assignmentSavePlan,
+  assignToMePlan,
+  canDeleteCards,
+  CARD_DELETE_CONFIRMATION_MESSAGE,
   CARD_EDIT_VALIDATION_MESSAGE,
+  COMMENT_MAX_LENGTH,
+  COMMENT_TOO_LONG_MESSAGE,
+  COMMENT_VALIDATION_MESSAGE,
+  confirmCardDelete,
   formatCardDescription,
   formatCardStatus,
   getFocusableElements,
@@ -21,6 +30,7 @@ import {
   nextStageAction,
   normalizeRole,
   planCardEdit,
+  planCommentCreate,
 } from '../src/board/cardDetails.ts'
 
 function card(id, status, title, description = '') {
@@ -343,4 +353,179 @@ test('edit validation trims and preserves Persian text while enforcing limits', 
       message: CARD_EDIT_VALIDATION_MESSAGE,
     })
   }
+})
+
+test('assignment save plan mirrors legacy conflict, invalid-id, switch and noop rules', () => {
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: '',
+      accountIdRaw: '',
+      originalText: '',
+      originalAccountId: null,
+    }),
+    {
+      mode: 'noop',
+      payload: null,
+      message: 'Nothing to change - edit a name or an account ID.',
+    },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: 'علی',
+      accountIdRaw: '4',
+      originalText: '',
+      originalAccountId: null,
+    }),
+    {
+      mode: 'conflict',
+      payload: null,
+      message:
+        "Cannot set both 'assignee' and 'assignee_id' - use one " +
+        'assignment form at a time.',
+    },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: '',
+      accountIdRaw: '0',
+      originalText: '',
+      originalAccountId: null,
+    }),
+    {
+      mode: 'invalid-id',
+      payload: null,
+      message: 'Account ID must be a positive whole number.',
+    },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: '',
+      accountIdRaw: 'not-a-number',
+      originalText: '',
+      originalAccountId: null,
+    }),
+    {
+      mode: 'invalid-id',
+      payload: null,
+      message: 'Account ID must be a positive whole number.',
+    },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: 'Legacy name',
+      accountIdRaw: '4',
+      originalText: 'Legacy name',
+      originalAccountId: null,
+    }),
+    { mode: 'identity', payload: { assignee_id: 4 } },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: '  نام فارسی  ',
+      accountIdRaw: '',
+      originalText: '',
+      originalAccountId: null,
+    }),
+    { mode: 'legacy', payload: { assignee: 'نام فارسی' } },
+  )
+  assert.deepEqual(
+    assignmentSavePlan({
+      text: '   ',
+      accountIdRaw: '',
+      originalText: 'Legacy name',
+      originalAccountId: null,
+    }),
+    {
+      mode: 'noop',
+      payload: null,
+      message: 'To clear the assignment, use Remove Assignment.',
+    },
+  )
+})
+
+test('assign-to-me accepts only the verified positive integer identity', () => {
+  assert.deepEqual(assignToMePlan(7), {
+    mode: 'identity',
+    payload: { assignee_id: 7 },
+    assigneeId: 7,
+  })
+  for (const value of [null, undefined, 0, -1, 1.5, '7', {}, true]) {
+    assert.deepEqual(assignToMePlan(value), {
+      mode: 'unavailable',
+      payload: null,
+      message:
+        'Your verified account identity is unavailable. Please sign in again.',
+    })
+  }
+})
+
+test('assignment clear plan clears only the active representation', () => {
+  assert.deepEqual(
+    assignmentClearPlan({
+      ...card(1, 'spec', 'T'),
+      assignee: 'Legacy',
+      assignee_id: 7,
+    }),
+    { mode: 'identity', payload: { assignee_id: null } },
+  )
+  assert.deepEqual(
+    assignmentClearPlan({
+      ...card(1, 'spec', 'T'),
+      assignee: 'Legacy name',
+      assignee_id: null,
+    }),
+    { mode: 'legacy', payload: { assignee: null } },
+  )
+  assert.deepEqual(
+    assignmentClearPlan({
+      ...card(1, 'spec', 'T'),
+      assignee: null,
+      assignee_id: null,
+    }),
+    {
+      mode: 'noop',
+      payload: null,
+      message: 'This card is already unassigned.',
+    },
+  )
+})
+
+test('comment validation trims Persian text and enforces backend bounds', () => {
+  assert.deepEqual(planCommentCreate('  نظر فارسی\u200c  '), {
+    ok: true,
+    payload: { text: 'نظر فارسی\u200c' },
+  })
+  assert.deepEqual(planCommentCreate('x'.repeat(COMMENT_MAX_LENGTH)), {
+    ok: true,
+    payload: { text: 'x'.repeat(COMMENT_MAX_LENGTH) },
+  })
+  for (const value of ['', '   \n\t', null, undefined, 42]) {
+    assert.deepEqual(planCommentCreate(value), {
+      ok: false,
+      message: COMMENT_VALIDATION_MESSAGE,
+    })
+  }
+  assert.deepEqual(planCommentCreate('x'.repeat(COMMENT_MAX_LENGTH + 1)), {
+    ok: false,
+    message: COMMENT_TOO_LONG_MESSAGE,
+  })
+})
+
+test('deletion is admin-only and requires explicit confirmation', () => {
+  assert.equal(canDeleteCards('admin'), true)
+  for (const role of ['member', 'agent', 'owner', null, undefined]) {
+    assert.equal(canDeleteCards(role), false)
+  }
+
+  const prompts = []
+  assert.equal(
+    confirmCardDelete((message) => {
+      prompts.push(message)
+      return true
+    }),
+    true,
+  )
+  assert.deepEqual(prompts, [CARD_DELETE_CONFIRMATION_MESSAGE])
+  assert.equal(confirmCardDelete(() => false), false)
+  assert.equal(confirmCardDelete(null), false)
 })

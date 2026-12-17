@@ -538,10 +538,16 @@ test('renders read-only details and comments safely in server order', async () =
   assert.ok(!html.includes('<i>نویسنده'))
   assert.ok(html.includes('>Close</button>'))
   assert.ok(html.includes('>Edit</button>'))
-  assert.ok(!html.includes('Delete'))
-  // No role was injected, so Next Stage stays unavailable to the view.
+  // No role was injected, so Next Stage and admin Delete stay unavailable.
   assert.ok(!html.includes('Next Stage'))
-  assert.ok(!html.includes('Add Comment'))
+  assert.ok(!html.includes('Delete'))
+  // Membership-level assignment and comment controls are available.
+  assert.ok(html.includes('id="assignee-id-input"'))
+  assert.ok(html.includes('>Save Assignment</button>'))
+  assert.ok(html.includes('>Assign to me</button>'))
+  assert.ok(html.includes('>Remove Assignment</button>'))
+  assert.ok(html.includes('id="comment-text"'))
+  assert.ok(html.includes('>Add Comment</button>'))
 })
 
 test('renders modal loading, empty and sanitized error states', async () => {
@@ -1028,14 +1034,19 @@ test('renders role-aware Edit and Next Stage actions', async () => {
   assert.ok(memberSpec.includes('>Edit</button>'))
   assert.ok(memberSpec.includes('>Next Stage</button>'))
   assert.ok(!memberSpec.includes('Delete'))
-  assert.ok(!memberSpec.includes('Add Comment'))
+  assert.ok(memberSpec.includes('>Add Comment</button>'))
+  assert.ok(memberSpec.includes('>Save Assignment</button>'))
 
-  assert.ok((await renderDetails('ready', 'admin')).includes('>Next Stage</button>'))
+  const adminReady = await renderDetails('ready', 'admin')
+  assert.ok(adminReady.includes('>Next Stage</button>'))
+  assert.ok(adminReady.includes('>Delete</button>'))
   assert.ok((await renderDetails('done', 'member')).includes('>Next Stage</button>'))
+  assert.ok(!(await renderDetails('done', 'member')).includes('Delete'))
 
   const agentSpec = await renderDetails('spec', 'agent')
   assert.ok(agentSpec.includes('>Edit</button>'))
   assert.ok(!agentSpec.includes('Next Stage'))
+  assert.ok(!agentSpec.includes('Delete'))
 
   assert.ok(!(await renderDetails('review', 'agent')).includes('Next Stage'))
   assert.ok((await renderDetails('ready', 'agent')).includes('>Next Stage</button>'))
@@ -1080,5 +1091,746 @@ test('renders the edit form with Persian values and escapes mutation errors', as
   assert.ok(!html.includes('<script>'))
   assert.ok(!html.includes('Next Stage'))
   assert.ok(!html.includes('Delete'))
-  assert.ok(!html.includes('Add Comment'))
+  assert.ok(html.includes('>Add Comment</button>'))
+})
+
+test('admin deletion removes the card, closes details and preserves My Cards', async () => {
+  const original = {
+    id: 21,
+    status: 'spec',
+    title: 'Delete me',
+    description: '',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const remaining = {
+    id: 22,
+    status: 'ready',
+    title: 'Keep me',
+    description: '',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const requests = []
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      requests.push({ url: target, init })
+
+      if (target === 'http://cards.test/cards/21' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (
+        target === 'http://cards.test/cards/21/comments' &&
+        method === 'GET'
+      ) {
+        return jsonResponse([])
+      }
+      if (target === 'http://cards.test/cards/21' && method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      if (
+        target === 'http://cards.test/cards?assignee=7' &&
+        method === 'GET'
+      ) {
+        return jsonResponse([remaining])
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.setCurrentRole('admin')
+  store.$patch({
+    loadState: 'ready',
+    cards: [original, remaining],
+    myCardsEnabled: true,
+  })
+
+  await store.openCardDetails(original, client)
+  const deleted = await store.deleteCard(client)
+
+  assert.equal(deleted, true)
+  const deleteRequest = requests.find(
+    (request) => request.init.method === 'DELETE',
+  )
+  assert.ok(deleteRequest)
+  assert.equal(deleteRequest.url, 'http://cards.test/cards/21')
+  assert.equal(deleteRequest.init.body, undefined)
+  assert.equal(store.detailsOpen, false)
+  assert.equal(store.selectedCard, null)
+  assert.deepEqual(store.comments, [])
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [22],
+  )
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(store.loadState, 'ready')
+  assert.equal(store.cardMutationState, 'idle')
+  assert.equal(store.cardMutationError, '')
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #7.',
+  )
+  assert.equal(
+    requests[requests.length - 1].url,
+    'http://cards.test/cards?assignee=7',
+  )
+})
+
+test('non-admin deletion is refused locally without a DELETE request', async () => {
+  const original = {
+    id: 23,
+    status: 'spec',
+    title: 'Protected card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+
+  for (const role of ['member', 'agent', null]) {
+    let requests = 0
+    const client = createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: async () => {
+        requests += 1
+        throw new Error('Unexpected request')
+      },
+    })
+    const store = useFreshStore()
+    store.setCurrentRole(role)
+    store.$patch({
+      detailsOpen: true,
+      selectedCard: { ...original },
+      cards: [{ ...original }],
+      cardDetailsLoadState: 'ready',
+    })
+
+    assert.equal(await store.deleteCard(client), false)
+    assert.equal(requests, 0)
+    assert.equal(
+      store.cardMutationError,
+      'You do not have permission to delete cards.',
+    )
+    assert.equal(store.cardMutationState, 'idle')
+    assert.equal(store.detailsOpen, true)
+    assert.deepEqual(store.selectedCard, original)
+    assert.deepEqual(store.cards, [original])
+  }
+})
+
+test('assignment by account ID PATCHes one representation and refreshes My Cards', async () => {
+  const original = {
+    id: 30,
+    status: 'spec',
+    title: 'Assigned to me',
+    description: '',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const updated = { ...original, assignee_id: 4 }
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated,
+    board: [],
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.setCurrentRole('member')
+  store.$patch({
+    loadState: 'ready',
+    cards: [original],
+    myCardsEnabled: true,
+  })
+
+  await store.openCardDetails(original, client)
+  const saved = await store.saveCardAssignment(
+    {
+      text: '',
+      accountIdRaw: '4',
+      originalText: '',
+      originalAccountId: 7,
+    },
+    client,
+  )
+
+  assert.equal(saved, true)
+  const patchRequest = requests.find(
+    (request) => request.init.method === 'PATCH',
+  )
+  assert.ok(patchRequest)
+  assert.deepEqual(requestBody(patchRequest), { assignee_id: 4 })
+  assert.deepEqual(store.selectedCard, updated)
+  assert.deepEqual(store.cards, [])
+  assert.equal(store.cardMutationState, 'idle')
+  assert.equal(store.cardMutationError, '')
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(
+    store.filterNotice,
+    'My Cards: no cards are assigned to account #7.',
+  )
+  assert.equal(
+    requests[requests.length - 1].url,
+    'http://cards.test/cards?assignee=7',
+  )
+})
+
+test('assignment local validation and server 422 errors stay sanitized', async () => {
+  const original = {
+    id: 31,
+    status: 'spec',
+    title: 'Validation card',
+    description: '',
+    assignee: 'Legacy name',
+    assignee_id: null,
+  }
+  let patchAttempts = 0
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated: original,
+    board: [original],
+    patchResponse: () => {
+      patchAttempts += 1
+      return jsonResponse(
+        {
+          detail: [
+            {
+              msg: 'Assignee does not reference a known user <b>\u0000',
+            },
+          ],
+        },
+        422,
+      )
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [original] })
+  await store.openCardDetails(original, client)
+
+  assert.equal(
+    await store.saveCardAssignment({ accountIdRaw: '0' }, client),
+    false,
+  )
+  assert.equal(patchAttempts, 0)
+  assert.equal(
+    store.cardMutationError,
+    'Account ID must be a positive whole number.',
+  )
+
+  assert.equal(
+    await store.saveCardAssignment(
+      { text: 'Changed name', accountIdRaw: '4' },
+      client,
+    ),
+    false,
+  )
+  assert.equal(patchAttempts, 0)
+  assert.equal(
+    store.cardMutationError,
+    "Cannot set both 'assignee' and 'assignee_id' - use one " +
+      'assignment form at a time.',
+  )
+  assert.ok(!requests.some((request) => request.init.method === 'PATCH'))
+
+  assert.equal(
+    await store.saveCardAssignment(
+      { text: 'Legacy name', accountIdRaw: '999' },
+      client,
+    ),
+    false,
+  )
+  assert.equal(patchAttempts, 1)
+  assert.equal(
+    store.cardMutationError,
+    'Assignee does not reference a known user <b>',
+  )
+  assert.equal(store.cardMutationState, 'idle')
+  assert.deepEqual(store.selectedCard, original)
+  assert.deepEqual(store.cards, [original])
+  assert.ok(!requests.some((request) => request.url.includes('?assignee=')))
+})
+
+test('assignment removal clears identity or legacy representation and reports noop', async () => {
+  const identityCard = {
+    id: 32,
+    status: 'spec',
+    title: 'Identity card',
+    description: '',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const identityUpdated = { ...identityCard, assignee_id: null }
+  const identitySource = fakeMutationClient({
+    card: identityCard,
+    updated: identityUpdated,
+    board: [identityUpdated],
+  })
+  const identityStore = useFreshStore()
+  identityStore.$patch({
+    loadState: 'ready',
+    detailsOpen: true,
+    selectedCard: { ...identityCard },
+    cards: [{ ...identityCard }],
+    cardDetailsLoadState: 'ready',
+  })
+
+  assert.equal(
+    await identityStore.removeCardAssignment(identitySource.client),
+    true,
+  )
+  const identityPatch = identitySource.requests.find(
+    (request) => request.init.method === 'PATCH',
+  )
+  assert.ok(identityPatch)
+  assert.deepEqual(requestBody(identityPatch), { assignee_id: null })
+  assert.deepEqual(identityStore.selectedCard, identityUpdated)
+  assert.equal(identityStore.cardMutationError, '')
+
+  const legacyCard = {
+    ...identityCard,
+    id: 33,
+    assignee: 'نام قدیمی',
+    assignee_id: null,
+  }
+  const legacyUpdated = { ...legacyCard, assignee: null }
+  const legacySource = fakeMutationClient({
+    card: legacyCard,
+    updated: legacyUpdated,
+    board: [legacyUpdated],
+  })
+  const legacyStore = useFreshStore()
+  legacyStore.$patch({
+    loadState: 'ready',
+    detailsOpen: true,
+    selectedCard: { ...legacyCard },
+    cards: [{ ...legacyCard }],
+    cardDetailsLoadState: 'ready',
+  })
+
+  assert.equal(await legacyStore.removeCardAssignment(legacySource.client), true)
+  const legacyPatch = legacySource.requests.find(
+    (request) => request.init.method === 'PATCH',
+  )
+  assert.ok(legacyPatch)
+  assert.deepEqual(requestBody(legacyPatch), { assignee: null })
+
+  let noRequests = 0
+  const rejectClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      noRequests += 1
+      throw new Error('Unexpected request')
+    },
+  })
+  const unassigned = { ...identityCard, id: 34, assignee: null, assignee_id: null }
+  const noopStore = useFreshStore()
+  noopStore.$patch({
+    detailsOpen: true,
+    selectedCard: unassigned,
+    cards: [unassigned],
+  })
+  assert.equal(await noopStore.removeCardAssignment(rejectClient), false)
+  assert.equal(noRequests, 0)
+  assert.equal(noopStore.cardMutationError, 'This card is already unassigned.')
+  assert.deepEqual(noopStore.selectedCard, unassigned)
+})
+
+test('assign to me uses only the verified identity and refuses unavailable identity', async () => {
+  const original = {
+    id: 35,
+    status: 'spec',
+    title: 'Assign me',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const updated = { ...original, assignee_id: 7 }
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated,
+    board: [updated],
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.$patch({
+    loadState: 'ready',
+    cards: [original],
+    myCardsEnabled: true,
+  })
+
+  await store.openCardDetails(original, client)
+  assert.equal(await store.assignCardToMe(client), true)
+  const patchRequest = requests.find(
+    (request) => request.init.method === 'PATCH',
+  )
+  assert.ok(patchRequest)
+  assert.deepEqual(requestBody(patchRequest), { assignee_id: 7 })
+  assert.deepEqual(store.selectedCard, updated)
+  assert.deepEqual(store.cards, [updated])
+
+  let noRequests = 0
+  const rejectClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      noRequests += 1
+      throw new Error('Unexpected request')
+    },
+  })
+  const unavailableStore = useFreshStore()
+  unavailableStore.$patch({
+    detailsOpen: true,
+    selectedCard: { ...original },
+    cards: [{ ...original }],
+  })
+  assert.equal(await unavailableStore.assignCardToMe(rejectClient), false)
+  assert.equal(noRequests, 0)
+  assert.equal(
+    unavailableStore.cardMutationError,
+    'Your verified account identity is unavailable. Please sign in again.',
+  )
+  assert.deepEqual(unavailableStore.selectedCard, original)
+})
+
+test('comment creation posts text and refreshes the existing comments list', async () => {
+  const original = {
+    id: 40,
+    status: 'spec',
+    title: 'Comment card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const existing = { id: 1, card_id: 40, author: 'مریم', text: 'قبلی' }
+  const created = { id: 2, card_id: 40, author: 'علی', text: 'نظر تازه' }
+  const requests = []
+  let commentGets = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      requests.push({ url: target, init })
+
+      if (target === 'http://cards.test/cards/40' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (
+        target === 'http://cards.test/cards/40/comments' &&
+        method === 'GET'
+      ) {
+        commentGets += 1
+        return jsonResponse(commentGets === 1 ? [existing] : [existing, created])
+      }
+      if (
+        target === 'http://cards.test/cards/40/comments' &&
+        method === 'POST'
+      ) {
+        return jsonResponse(created, 201)
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  await store.openCardDetails(original, client)
+
+  assert.equal(await store.createComment('  نظر تازه  ', client), true)
+  const postRequest = requests.find(
+    (request) => request.init.method === 'POST',
+  )
+  assert.ok(postRequest)
+  assert.equal(postRequest.url, 'http://cards.test/cards/40/comments')
+  assert.deepEqual(requestBody(postRequest), { text: 'نظر تازه' })
+  assert.equal(commentGets, 2)
+  assert.deepEqual(store.comments, [existing, created])
+  assert.equal(store.commentsLoadState, 'ready')
+  assert.equal(store.commentsError, '')
+  assert.equal(store.commentMutationState, 'idle')
+  assert.equal(store.commentMutationError, '')
+})
+
+test('comment creation keeps the returned comment when refresh fails', async () => {
+  const original = {
+    id: 41,
+    status: 'spec',
+    title: 'Fallback comments',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const existing = { id: 1, card_id: 41, author: 'Existing', text: 'Old' }
+  const created = { id: 2, card_id: 41, author: 'Me', text: 'New' }
+  let commentGets = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+
+      if (target === 'http://cards.test/cards/41' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (
+        target === 'http://cards.test/cards/41/comments' &&
+        method === 'GET'
+      ) {
+        commentGets += 1
+        if (commentGets === 1) {
+          return jsonResponse([existing])
+        }
+        return jsonResponse({ detail: 'Could not load comments.' }, 500)
+      }
+      if (
+        target === 'http://cards.test/cards/41/comments' &&
+        method === 'POST'
+      ) {
+        return jsonResponse(created, 201)
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  await store.openCardDetails(original, client)
+
+  assert.equal(await store.createComment('New', client), true)
+  assert.deepEqual(store.comments, [existing, created])
+  assert.equal(store.commentsLoadState, 'ready')
+  assert.equal(store.commentMutationState, 'idle')
+  assert.equal(store.commentMutationError, '')
+})
+
+test('comment validation and server errors never expose raw exceptions', async () => {
+  const original = {
+    id: 42,
+    status: 'spec',
+    title: 'Comment errors',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  let postAttempts = 0
+  const validationClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards/42' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (
+        target === 'http://cards.test/cards/42/comments' &&
+        method === 'GET'
+      ) {
+        return jsonResponse([])
+      }
+      if (
+        target === 'http://cards.test/cards/42/comments' &&
+        method === 'POST'
+      ) {
+        postAttempts += 1
+        return jsonResponse(
+          {
+            detail: [
+              {
+                msg:
+                  'Text cannot be empty or contain only invisible ' +
+                  'characters <b>\u0000',
+              },
+            ],
+          },
+          422,
+        )
+      }
+      throw new Error('Unexpected request')
+    },
+  })
+  const store = useFreshStore()
+  await store.openCardDetails(original, validationClient)
+
+  assert.equal(await store.createComment('   ', validationClient), false)
+  assert.equal(postAttempts, 0)
+  assert.equal(store.commentMutationError, 'Please enter a comment.')
+  assert.equal(store.commentMutationState, 'idle')
+
+  assert.equal(await store.createComment('<b>bad</b>', validationClient), false)
+  assert.equal(postAttempts, 1)
+  assert.equal(
+    store.commentMutationError,
+    'Text cannot be empty or contain only invisible characters <b>',
+  )
+  assert.equal(store.commentMutationState, 'idle')
+  assert.deepEqual(store.comments, [])
+
+  const serverClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards/42' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (
+        target === 'http://cards.test/cards/42/comments' &&
+        method === 'GET'
+      ) {
+        return jsonResponse([])
+      }
+      if (
+        target === 'http://cards.test/cards/42/comments' &&
+        method === 'POST'
+      ) {
+        return jsonResponse({ detail: 'Traceback secret token=abc' }, 500)
+      }
+      throw new Error('Unexpected request')
+    },
+  })
+  const serverStore = useFreshStore()
+  await serverStore.openCardDetails(original, serverClient)
+  assert.equal(await serverStore.createComment('Valid', serverClient), false)
+  assert.equal(
+    serverStore.commentMutationError,
+    'Could not add the comment.',
+  )
+  assert.ok(!serverStore.commentMutationError.includes('secret'))
+
+  const networkClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed: token=secret')
+    },
+  })
+  const networkStore = useFreshStore()
+  networkStore.$patch({
+    detailsOpen: true,
+    selectedCard: original,
+    cards: [original],
+    commentsLoadState: 'ready',
+  })
+  assert.equal(await networkStore.createComment('Valid', networkClient), false)
+  assert.equal(
+    networkStore.commentMutationError,
+    'Could not add the comment.',
+  )
+  assert.ok(!networkStore.commentMutationError.includes('secret'))
+})
+
+test('delete errors keep the card and modal intact with sanitized messages', async () => {
+  const original = {
+    id: 36,
+    status: 'spec',
+    title: 'Delete error',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const makeClient = (responseFactory) =>
+    createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: async (url, init) => {
+        const target = String(url)
+        const method = init.method ?? 'GET'
+        if (target === 'http://cards.test/cards/36' && method === 'GET') {
+          return jsonResponse(original)
+        }
+        if (
+          target === 'http://cards.test/cards/36/comments' &&
+          method === 'GET'
+        ) {
+          return jsonResponse([])
+        }
+        if (target === 'http://cards.test/cards/36' && method === 'DELETE') {
+          return responseFactory()
+        }
+        throw new Error(`Unexpected request: ${method} ${target}`)
+      },
+    })
+  const serverStore = useFreshStore()
+  serverStore.setCurrentRole('admin')
+  serverStore.$patch({ cards: [original] })
+  const serverClient = makeClient(() =>
+    jsonResponse({ detail: 'Traceback secret token=abc' }, 500),
+  )
+  await serverStore.openCardDetails(original, serverClient)
+  assert.equal(await serverStore.deleteCard(serverClient), false)
+  assert.equal(serverStore.cardMutationError, 'Could not delete the card.')
+  assert.ok(!serverStore.cardMutationError.includes('secret'))
+  assert.equal(serverStore.cardMutationState, 'idle')
+  assert.equal(serverStore.detailsOpen, true)
+  assert.deepEqual(serverStore.selectedCard, original)
+  assert.deepEqual(serverStore.cards, [original])
+
+  const deniedStore = useFreshStore()
+  deniedStore.setCurrentRole('admin')
+  deniedStore.$patch({ cards: [original] })
+  const deniedClient = makeClient(() =>
+    jsonResponse({ detail: 'Card not found <i>x</i>' }, 404),
+  )
+  await deniedStore.openCardDetails(original, deniedClient)
+  assert.equal(await deniedStore.deleteCard(deniedClient), false)
+  assert.equal(
+    deniedStore.cardMutationError,
+    'Card not found <i>x</i>',
+  )
+  assert.equal(deniedStore.detailsOpen, true)
+  assert.deepEqual(deniedStore.selectedCard, original)
+})
+
+test('renders admin-only Delete, assignment controls and escaped comment states', async () => {
+  const basePatch = {
+    loadState: 'ready',
+    cards: [card(1, 'spec', 'Board card')],
+    detailsOpen: true,
+    selectedCard: {
+      id: 7,
+      title: 'عنوان فارسی',
+      description: 'توضیح',
+      status: 'spec',
+      assignee: 'نام قدیمی',
+      assignee_id: 4,
+    },
+    cardDetailsLoadState: 'ready',
+    commentsLoadState: 'ready',
+    comments: [],
+  }
+
+  const admin = await renderBoard(basePatch, {
+    currentRole: 'admin',
+    currentUserId: 4,
+  })
+  assert.ok(admin.includes('>Delete</button>'))
+  assert.ok(admin.includes('id="delete-card-btn"'))
+  assert.ok(admin.includes('id="assignee-input"'))
+  assert.ok(admin.includes('id="assignee-id-input"'))
+  assert.ok(admin.includes('>Save Assignment</button>'))
+  assert.ok(admin.includes('>Assign to me</button>'))
+  assert.ok(admin.includes('>Remove Assignment</button>'))
+  assert.ok(admin.includes('id="comment-text"'))
+  assert.ok(admin.includes('>Add Comment</button>'))
+  assert.ok(admin.includes('value="نام قدیمی"'))
+  assert.ok(admin.includes('value="4"'))
+
+  const member = await renderBoard(basePatch, { currentRole: 'member' })
+  assert.ok(!member.includes('Delete'))
+  assert.ok(member.includes('>Save Assignment</button>'))
+  assert.ok(member.includes('>Add Comment</button>'))
+
+  const agent = await renderBoard(basePatch, { currentRole: 'agent' })
+  assert.ok(!agent.includes('Delete'))
+  assert.ok(agent.includes('>Add Comment</button>'))
+
+  const saving = await renderBoard(
+    {
+      ...basePatch,
+      commentMutationState: 'saving',
+      commentMutationError: '<img src=x onerror=alert(1)>',
+    },
+    { currentRole: 'member' },
+  )
+  assert.ok(saving.includes('>Adding...</button>'))
+  assert.ok(saving.includes('&lt;img src=x onerror=alert(1)&gt;'))
+  assert.ok(!saving.includes('<img'))
 })

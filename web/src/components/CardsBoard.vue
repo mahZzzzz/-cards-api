@@ -5,7 +5,11 @@ import BoardColumn from './BoardColumn.vue'
 import CardDetailsModal from './CardDetailsModal.vue'
 import { useCardsStore } from '../stores/cards'
 import type { Card } from '../board/board'
-import type { CardEditFields, UserRole } from '../board/cardDetails'
+import type {
+  AssignmentSaveInput,
+  CardEditFields,
+  UserRole,
+} from '../board/cardDetails'
 
 const props = withDefaults(
   defineProps<{
@@ -41,6 +45,8 @@ const {
   comments,
   commentsLoadState,
   commentsError,
+  commentMutationState,
+  commentMutationError,
 } = storeToRefs(cardsStore)
 
 const myCardsDescriptionId = 'my-cards-status'
@@ -128,6 +134,26 @@ function onNextStage() {
   void cardsStore.advanceCard()
 }
 
+function onSaveAssignment(fields: AssignmentSaveInput) {
+  void cardsStore.saveCardAssignment(fields)
+}
+
+function onAssignToMe() {
+  void cardsStore.assignCardToMe()
+}
+
+function onRemoveAssignment() {
+  void cardsStore.removeCardAssignment()
+}
+
+function onAddComment(text: string) {
+  void cardsStore.createComment(text)
+}
+
+function onDeleteCard() {
+  void cardsStore.deleteCard()
+}
+
 const describedBy = computed(() =>
   filterNotice.value ? myCardsDescriptionId : undefined,
 )
@@ -200,6 +226,8 @@ onMounted(() => {
       :comments="comments"
       :comments-load-state="commentsLoadState"
       :comments-error="commentsError"
+      :comment-mutation-state="commentMutationState"
+      :comment-mutation-error="commentMutationError"
       :viewer-id="props.currentUserId"
       :viewer-role="currentRole"
       @close="closeCardDetails"
@@ -207,6 +235,11 @@ onMounted(() => {
       @cancel-edit="onCancelEdit"
       @save-edit="onSaveEdit"
       @next-stage="onNextStage"
+      @save-assignment="onSaveAssignment"
+      @assign-to-me="onAssignToMe"
+      @remove-assignment="onRemoveAssignment"
+      @add-comment="onAddComment"
+      @delete="onDeleteCard"
     />
   </section>
 </template>

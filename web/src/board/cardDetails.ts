@@ -1,3 +1,4 @@
+import type { UpdateCardRequest } from '../api/cards'
 import type { Card, CardStatus } from './board'
 
 export const VALID_ROLES = ['admin', 'member', 'agent'] as const
@@ -154,6 +155,213 @@ export function parseAccountId(value: unknown): number | null {
 
   const parsed = parseInt(text, 10)
   return parsed > 0 ? parsed : null
+}
+
+export interface AssignmentSaveInput {
+  readonly text?: unknown
+  readonly accountIdRaw?: unknown
+  readonly originalText?: unknown
+  readonly originalAccountId?: unknown
+}
+
+export type AssignmentSavePlan =
+  | {
+      readonly mode: 'conflict' | 'invalid-id' | 'noop'
+      readonly payload: null
+      readonly message: string
+    }
+  | {
+      readonly mode: 'identity'
+      readonly payload: UpdateCardRequest
+      readonly message?: undefined
+    }
+  | {
+      readonly mode: 'legacy'
+      readonly payload: UpdateCardRequest
+      readonly message?: undefined
+    }
+
+/**
+ * Decide the single PATCH body for the assignment form, using the values
+ * pre-filled when the modal opened as the baseline. This mirrors the legacy
+ * `CardsUi.assignmentSavePlan` rules: both edited is a local conflict, a dirty
+ * invalid account ID is rejected locally, exactly one representation is sent,
+ * and clearing a legacy name directs the user to Remove Assignment.
+ */
+export function assignmentSavePlan(
+  input: AssignmentSaveInput,
+): AssignmentSavePlan {
+  const rawText = typeof input.text === 'string' ? input.text.trim() : ''
+  const originalText =
+    typeof input.originalText === 'string' ? input.originalText.trim() : ''
+  const rawId = input.accountIdRaw
+  const idEntered =
+    rawId !== null &&
+    rawId !== undefined &&
+    String(rawId).trim() !== ''
+  const parsedId = parseAccountId(rawId)
+  const parsedOriginal = parseAccountId(input.originalAccountId)
+
+  const textChanged = rawText !== originalText
+  let idChanged = (idEntered ? parsedId : null) !== parsedOriginal
+
+  if (idEntered && !parsedId) {
+    // Junk in the id field counts as editing it, even when it would
+    // otherwise compare equal to the stored value.
+    idChanged = true
+  }
+
+  if (textChanged && idChanged) {
+    return {
+      mode: 'conflict',
+      payload: null,
+      message:
+        "Cannot set both 'assignee' and 'assignee_id' - use one " +
+        'assignment form at a time.',
+    }
+  }
+
+  if (idChanged) {
+    if (!parsedId) {
+      return {
+        mode: 'invalid-id',
+        payload: null,
+        message: 'Account ID must be a positive whole number.',
+      }
+    }
+
+    return { mode: 'identity', payload: { assignee_id: parsedId } }
+  }
+
+  if (textChanged) {
+    if (!rawText) {
+      return {
+        mode: 'noop',
+        payload: null,
+        message: 'To clear the assignment, use Remove Assignment.',
+      }
+    }
+
+    return { mode: 'legacy', payload: { assignee: rawText } }
+  }
+
+  return {
+    mode: 'noop',
+    payload: null,
+    message: 'Nothing to change - edit a name or an account ID.',
+  }
+}
+
+export type AssignToMePlan =
+  | {
+      readonly mode: 'unavailable'
+      readonly payload: null
+      readonly message: string
+    }
+  | {
+      readonly mode: 'identity'
+      readonly payload: UpdateCardRequest
+      readonly assigneeId: number
+      readonly message?: undefined
+    }
+
+function normalizeIdentityId(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : null
+}
+
+/**
+ * "Assign to me" may only use the verified positive integer identity id.
+ * Missing or unverified identities are refused locally instead of guessed.
+ */
+export function assignToMePlan(verifiedId: unknown): AssignToMePlan {
+  const id = normalizeIdentityId(verifiedId)
+
+  if (id === null) {
+    return {
+      mode: 'unavailable',
+      payload: null,
+      message:
+        'Your verified account identity is unavailable. Please sign in again.',
+    }
+  }
+
+  return { mode: 'identity', payload: { assignee_id: id }, assigneeId: id }
+}
+
+export type AssignmentClearPlan =
+  | {
+      readonly mode: 'identity' | 'legacy'
+      readonly payload: UpdateCardRequest
+      readonly message?: undefined
+    }
+  | {
+      readonly mode: 'noop'
+      readonly payload: null
+      readonly message: string
+    }
+
+/**
+ * Remove Assignment clears only the active representation. Identity wins on
+ * inconsistent rows, matching the legacy planner and server rules.
+ */
+export function assignmentClearPlan(
+  card: Card | null | undefined,
+): AssignmentClearPlan {
+  if (card && parseAccountId(card.assignee_id) !== null) {
+    return { mode: 'identity', payload: { assignee_id: null } }
+  }
+
+  if (card && typeof card.assignee === 'string' && card.assignee.length > 0) {
+    return { mode: 'legacy', payload: { assignee: null } }
+  }
+
+  return {
+    mode: 'noop',
+    payload: null,
+    message: 'This card is already unassigned.',
+  }
+}
+
+export const COMMENT_MAX_LENGTH = 5000
+export const COMMENT_VALIDATION_MESSAGE = 'Please enter a comment.'
+export const COMMENT_TOO_LONG_MESSAGE =
+  'Comments must be 5000 characters or fewer.'
+
+export type CommentCreatePlan =
+  | { readonly ok: true; readonly payload: { readonly text: string } }
+  | { readonly ok: false; readonly message: string }
+
+export function planCommentCreate(text: unknown): CommentCreatePlan {
+  const value = typeof text === 'string' ? text.trim() : ''
+
+  if (!value) {
+    return { ok: false, message: COMMENT_VALIDATION_MESSAGE }
+  }
+
+  if (value.length > COMMENT_MAX_LENGTH) {
+    return { ok: false, message: COMMENT_TOO_LONG_MESSAGE }
+  }
+
+  return { ok: true, payload: { text: value } }
+}
+
+export function canDeleteCards(role: unknown): boolean {
+  return normalizeRole(role) === 'admin'
+}
+
+export const CARD_DELETE_CONFIRMATION_MESSAGE =
+  'Are you sure you want to delete this card?'
+
+export function confirmCardDelete(
+  confirmFn: ((message: string) => boolean) | null | undefined,
+): boolean {
+  if (typeof confirmFn !== 'function') {
+    return false
+  }
+
+  return confirmFn(CARD_DELETE_CONFIRMATION_MESSAGE) === true
 }
 
 /**

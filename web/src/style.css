@@ -305,6 +305,81 @@ body {
   background: #4338ca;
 }
 
+.assignment-section {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e2e8f0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.assignment-section h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.assignment-hint {
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
+}
+
+.assignment-section label,
+.comment-form label {
+  font-weight: 600;
+}
+
+.assignment-section input,
+.comment-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  font: inherit;
+  color: #1f2937;
+  background: #ffffff;
+}
+
+.assignment-section input:focus-visible,
+.comment-form textarea:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 1px;
+}
+
+.assignment-section input:disabled,
+.comment-form textarea:disabled {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.assignment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.comment-form {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.comment-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.modal-danger-button {
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.modal-danger-button:hover {
+  background: #fef2f2;
+}
+
 .modal-close-button:focus-visible {
   outline: 2px solid #4f46e5;
   outline-offset: 2px;
