@@ -11,12 +11,16 @@ import {
 } from '../src/board/board.ts'
 import {
   assignmentDisplay,
+  CARD_EDIT_VALIDATION_MESSAGE,
   formatCardDescription,
   formatCardStatus,
   getFocusableElements,
   isBackdropClick,
   isEscapeKey,
   nextFocusIndex,
+  nextStageAction,
+  normalizeRole,
+  planCardEdit,
 } from '../src/board/cardDetails.ts'
 
 function card(id, status, title, description = '') {
@@ -205,4 +209,138 @@ test('modal focus containment ignores hidden controls', () => {
   }
 
   assert.deepEqual(getFocusableElements(root), [visible])
+})
+
+test('Next Stage mirrors the five-status workflow for human roles', () => {
+  const expected = {
+    spec: 'ready',
+    ready: 'in_progress',
+    in_progress: 'review',
+    review: 'done',
+  }
+
+  for (const role of ['admin', 'member']) {
+    for (const [status, nextStatus] of Object.entries(expected)) {
+      assert.deepEqual(nextStageAction(role, status), {
+        visible: true,
+        nextStatus,
+        terminal: false,
+        blocked: false,
+        message: null,
+      })
+    }
+
+    assert.deepEqual(nextStageAction(role, 'done'), {
+      visible: true,
+      nextStatus: null,
+      terminal: true,
+      blocked: false,
+      message: null,
+    })
+  }
+})
+
+test('Next Stage preserves agent denials and unknown role/status handling', () => {
+  assert.deepEqual(nextStageAction('agent', 'spec'), {
+    visible: false,
+    nextStatus: 'ready',
+    terminal: false,
+    blocked: true,
+    message: 'Agents cannot approve specs. A human must move this card to Ready.',
+  })
+  assert.deepEqual(nextStageAction('agent', 'review'), {
+    visible: false,
+    nextStatus: 'done',
+    terminal: false,
+    blocked: true,
+    message:
+      'Agents cannot move cards to Done. A human must validate and close this card.',
+  })
+  assert.deepEqual(nextStageAction('agent', 'ready'), {
+    visible: true,
+    nextStatus: 'in_progress',
+    terminal: false,
+    blocked: false,
+    message: null,
+  })
+  assert.deepEqual(nextStageAction('agent', 'in_progress'), {
+    visible: true,
+    nextStatus: 'review',
+    terminal: false,
+    blocked: false,
+    message: null,
+  })
+  assert.deepEqual(nextStageAction('agent', 'done'), {
+    visible: true,
+    nextStatus: null,
+    terminal: true,
+    blocked: false,
+    message: null,
+  })
+  assert.deepEqual(nextStageAction(null, 'spec'), {
+    visible: false,
+    nextStatus: null,
+    terminal: false,
+    blocked: true,
+    message: null,
+  })
+  assert.deepEqual(nextStageAction('owner', 'ready'), {
+    visible: false,
+    nextStatus: null,
+    terminal: false,
+    blocked: true,
+    message: null,
+  })
+  assert.deepEqual(nextStageAction('member', 'archived'), {
+    visible: true,
+    nextStatus: null,
+    terminal: true,
+    blocked: false,
+    message: null,
+  })
+  assert.equal(normalizeRole('admin'), 'admin')
+  assert.equal(normalizeRole('member'), 'member')
+  assert.equal(normalizeRole('agent'), 'agent')
+  assert.equal(normalizeRole('owner'), null)
+  assert.equal(normalizeRole(null), null)
+})
+
+test('edit validation trims and preserves Persian text while enforcing limits', () => {
+  assert.deepEqual(
+    planCardEdit({
+      title: '  کارت فارسی\u200c  ',
+      description: ' توضیح فارسی ',
+    }),
+    {
+      ok: true,
+      payload: {
+        title: 'کارت فارسی\u200c',
+        description: 'توضیح فارسی',
+      },
+    },
+  )
+  assert.deepEqual(planCardEdit({ title: 'Card', description: '' }), {
+    ok: true,
+    payload: { title: 'Card', description: '' },
+  })
+  assert.deepEqual(
+    planCardEdit({ title: 'x'.repeat(100), description: 'y'.repeat(1000) }),
+    {
+      ok: true,
+      payload: { title: 'x'.repeat(100), description: 'y'.repeat(1000) },
+    },
+  )
+
+  for (const fields of [
+    { title: '', description: 'ok' },
+    { title: '   ', description: 'ok' },
+    { title: null, description: 'ok' },
+    { title: 'x'.repeat(101), description: 'ok' },
+    { title: 'ok', description: 'y'.repeat(1001) },
+  ]) {
+    assert.deepEqual(planCardEdit(fields), {
+      ok: false,
+      message: CARD_EDIT_VALIDATION_MESSAGE,
+    })
+  }
 })

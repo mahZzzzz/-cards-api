@@ -1,6 +1,7 @@
 ﻿import type {
   ApiClient,
   ApiOperationQuery,
+  ApiOperationRequestBody,
   ApiOperationResponse,
 } from './client'
 
@@ -11,6 +12,13 @@ export type ListCardsResponse = ApiOperationResponse<
 >
 export type GetCardResponse = ApiOperationResponse<
   'read_card_cards__card_id__get',
+  200
+>
+export type UpdateCardRequest = ApiOperationRequestBody<
+  'update_card_cards__card_id__patch'
+>
+export type UpdateCardResponse = ApiOperationResponse<
+  'update_card_cards__card_id__patch',
   200
 >
 export type ListCommentsResponse = ApiOperationResponse<
@@ -33,6 +41,19 @@ export function getCard(
 ): Promise<GetCardResponse> {
   const encodedId = encodeURIComponent(String(cardId))
   return client.request<GetCardResponse>(`/cards/${encodedId}`)
+}
+
+/** PATCH /cards/{card_id} using the generated OpenAPI contract. */
+export function updateCard(
+  client: ApiClient,
+  cardId: number,
+  update: UpdateCardRequest,
+): Promise<UpdateCardResponse> {
+  const encodedId = encodeURIComponent(String(cardId))
+  return client.request<UpdateCardResponse>(`/cards/${encodedId}`, {
+    method: 'PATCH',
+    body: update,
+  })
 }
 
 /** GET /cards/{card_id}/comments using the generated OpenAPI contract. */

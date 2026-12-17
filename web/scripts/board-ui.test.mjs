@@ -43,7 +43,51 @@ function fakeClient(respond) {
     baseUrl: 'http://cards.test',
     fetchImpl: async (url, init) => {
       requests.push({ url, init })
-      return respond()
+      return respond(url, init)
+    },
+  })
+  return { client, requests }
+}
+
+function requestBody(request) {
+  return typeof request.init.body === 'string'
+    ? JSON.parse(request.init.body)
+    : undefined
+}
+
+function fakeMutationClient({ card, updated, board, patchResponse }) {
+  const requests = []
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      requests.push({ url: target, init })
+
+      if (target === `http://cards.test/cards/${card.id}` && method === 'GET') {
+        return jsonResponse(card)
+      }
+
+      if (target === `http://cards.test/cards/${card.id}/comments`) {
+        return jsonResponse([])
+      }
+
+      if (target === `http://cards.test/cards/${card.id}` && method === 'PATCH') {
+        if (patchResponse) {
+          return patchResponse()
+        }
+        return jsonResponse(updated)
+      }
+
+      if (target === 'http://cards.test/cards?assignee=7') {
+        return jsonResponse(board)
+      }
+
+      if (target === 'http://cards.test/cards') {
+        return jsonResponse(board)
+      }
+
+      throw new Error(`Unexpected request: ${method} ${target}`)
     },
   })
   return { client, requests }
@@ -493,8 +537,9 @@ test('renders read-only details and comments safely in server order', async () =
   assert.ok(!html.includes('<b>عنوان'))
   assert.ok(!html.includes('<i>نویسنده'))
   assert.ok(html.includes('>Close</button>'))
-  assert.ok(!html.includes('Edit'))
+  assert.ok(html.includes('>Edit</button>'))
   assert.ok(!html.includes('Delete'))
+  // No role was injected, so Next Stage stays unavailable to the view.
   assert.ok(!html.includes('Next Stage'))
   assert.ok(!html.includes('Add Comment'))
 })
@@ -585,4 +630,455 @@ test('renders an accessible My Cards toggle with injected identity', async () =>
     ),
   )
   assert.ok(unavailable.includes('aria-describedby="my-cards-status"'))
+})
+
+test('store saves title and description edits and refreshes filtered My Cards board', async () => {
+  const original = {
+    id: 5,
+    status: 'spec',
+    title: 'Old title',
+    description: 'Old description',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const updated = {
+    ...original,
+    title: 'کارت ویرایش‌شده',
+    description: 'توضیح تازه',
+  }
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated,
+    board: [updated],
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.setCurrentRole('member')
+  store.$patch({
+    loadState: 'ready',
+    cards: [original],
+    myCardsEnabled: true,
+  })
+
+  await store.openCardDetails(original, client)
+  store.startCardEdit()
+  assert.equal(store.editOpen, true)
+
+  const saved = await store.saveCardEdit(
+    { title: '  کارت ویرایش‌شده  ', description: '  توضیح تازه  ' },
+    client,
+  )
+
+  assert.equal(saved, true)
+  const patchRequest = requests.find(
+    (request) =>
+      request.url === 'http://cards.test/cards/5' &&
+      request.init.method === 'PATCH',
+  )
+  assert.ok(patchRequest)
+  assert.deepEqual(requestBody(patchRequest), {
+    title: 'کارت ویرایش‌شده',
+    description: 'توضیح تازه',
+  })
+  assert.deepEqual(store.selectedCard, updated)
+  assert.deepEqual(store.cards, [updated])
+  assert.equal(store.editOpen, false)
+  assert.equal(store.cardMutationState, 'idle')
+  assert.equal(store.cardMutationError, '')
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #7.',
+  )
+  assert.equal(
+    requests[requests.length - 1].url,
+    'http://cards.test/cards?assignee=7',
+  )
+})
+
+test('store advances to the next stage and keeps selected card and My Cards coherent', async () => {
+  const original = {
+    id: 6,
+    status: 'ready',
+    title: 'Ready card',
+    description: 'Move me',
+    assignee: null,
+    assignee_id: 7,
+  }
+  const updated = { ...original, status: 'in_progress' }
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated,
+    board: [updated],
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+  store.setCurrentRole('agent')
+  store.$patch({
+    loadState: 'ready',
+    cards: [original],
+    myCardsEnabled: true,
+  })
+
+  await store.openCardDetails(original, client)
+  const moved = await store.advanceCard(client)
+
+  assert.equal(moved, true)
+  const patchRequest = requests.find(
+    (request) =>
+      request.url === 'http://cards.test/cards/6' &&
+      request.init.method === 'PATCH',
+  )
+  assert.ok(patchRequest)
+  assert.deepEqual(requestBody(patchRequest), { status: 'in_progress' })
+  assert.equal(store.selectedCard.status, 'in_progress')
+  assert.deepEqual(store.cards, [updated])
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #7.',
+  )
+  assert.equal(
+    requests[requests.length - 1].url,
+    'http://cards.test/cards?assignee=7',
+  )
+})
+
+test('edit validation failures keep the form open and sanitize server detail', async () => {
+  const original = {
+    id: 8,
+    status: 'spec',
+    title: 'Original',
+    description: 'Original description',
+    assignee: null,
+    assignee_id: null,
+  }
+  let patchAttempts = 0
+  const { client, requests } = fakeMutationClient({
+    card: original,
+    updated: original,
+    board: [original],
+    patchResponse: () => {
+      patchAttempts += 1
+      return jsonResponse(
+        {
+          detail: [
+            { msg: 'Title cannot be empty <b>x</b>\u0000' },
+            { msg: 'Bad length' },
+          ],
+        },
+        422,
+      )
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [original] })
+  await store.openCardDetails(original, client)
+  store.startCardEdit()
+
+  assert.equal(
+    await store.saveCardEdit({ title: '   ', description: 'ok' }, client),
+    false,
+  )
+  assert.equal(patchAttempts, 0)
+  assert.equal(
+    store.cardMutationError,
+    'Please check the title and description lengths.',
+  )
+  assert.equal(store.editOpen, true)
+  assert.deepEqual(store.selectedCard, original)
+  assert.deepEqual(store.cards, [original])
+  assert.ok(!requests.some((request) => request.init.method === 'PATCH'))
+
+  assert.equal(
+    await store.saveCardEdit(
+      { title: 'Valid title', description: 'Valid description' },
+      client,
+    ),
+    false,
+  )
+  assert.equal(patchAttempts, 1)
+  assert.equal(
+    store.cardMutationError,
+    'Title cannot be empty <b>x</b>; Bad length',
+  )
+  assert.equal(store.editOpen, true)
+  assert.equal(store.cardMutationState, 'idle')
+  assert.deepEqual(store.selectedCard, original)
+  assert.deepEqual(store.cards, [original])
+  assert.ok(
+    !requests.some((request) => request.url.includes('?assignee=')),
+  )
+})
+
+test('mutation server failures and network errors never expose raw exceptions', async () => {
+  const original = {
+    id: 9,
+    status: 'spec',
+    title: 'Original',
+    description: 'Original description',
+    assignee: null,
+    assignee_id: null,
+  }
+  const serverStore = useFreshStore()
+  const serverClient = fakeMutationClient({
+    card: original,
+    updated: original,
+    board: [original],
+    patchResponse: () =>
+      jsonResponse({ detail: 'Traceback secret token=abc' }, 500),
+  })
+  serverStore.$patch({
+    detailsOpen: true,
+    selectedCard: original,
+    cards: [original],
+  })
+  serverStore.startCardEdit()
+  assert.equal(
+    await serverStore.saveCardEdit(
+      { title: 'Changed', description: 'Changed' },
+      serverClient.client,
+    ),
+    false,
+  )
+  assert.equal(serverStore.cardMutationError, 'Could not save changes.')
+  assert.ok(!serverStore.cardMutationError.includes('secret'))
+
+  const networkClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed: token=secret')
+    },
+  })
+  const networkStore = useFreshStore()
+  networkStore.$patch({
+    detailsOpen: true,
+    selectedCard: { ...original, status: 'ready' },
+    cards: [original],
+    currentRole: 'member',
+  })
+  assert.equal(await networkStore.advanceCard(networkClient), false)
+  assert.equal(
+    networkStore.cardMutationError,
+    'Could not move the card to the next stage.',
+  )
+  assert.ok(!networkStore.cardMutationError.includes('secret'))
+})
+
+test('agent and server-denied transitions are blocked or sanitized without writes', async () => {
+  const spec = {
+    id: 10,
+    status: 'spec',
+    title: 'Spec card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const memberSpec = { ...spec }
+  const requests = []
+  const rejectingClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), init })
+      throw new Error('Unexpected request')
+    },
+  })
+  const agentStore = useFreshStore()
+  agentStore.setCurrentRole('agent')
+  agentStore.$patch({
+    detailsOpen: true,
+    selectedCard: { ...spec },
+    cards: [{ ...spec }],
+  })
+
+  assert.equal(await agentStore.advanceCard(rejectingClient), false)
+  assert.equal(requests.length, 0)
+  assert.equal(
+    agentStore.cardMutationError,
+    'Agents cannot approve specs. A human must move this card to Ready.',
+  )
+  assert.equal(agentStore.selectedCard.status, 'spec')
+
+  agentStore.$patch({ selectedCard: { ...spec, status: 'review' } })
+  assert.equal(await agentStore.advanceCard(rejectingClient), false)
+  assert.equal(requests.length, 0)
+  assert.equal(
+    agentStore.cardMutationError,
+    'Agents cannot move cards to Done. A human must validate and close this card.',
+  )
+
+  const memberStore = useFreshStore()
+  memberStore.setCurrentRole('member')
+  memberStore.setCurrentUserId(7)
+  memberStore.$patch({
+    detailsOpen: true,
+    selectedCard: memberSpec,
+    cards: [memberSpec],
+    myCardsEnabled: true,
+  })
+  const denied = fakeMutationClient({
+    card: memberSpec,
+    updated: memberSpec,
+    board: [memberSpec],
+    patchResponse: () =>
+      jsonResponse(
+        { detail: 'Agents cannot approve specs or move cards to done' },
+        403,
+      ),
+  })
+
+  assert.equal(await memberStore.advanceCard(denied.client), false)
+  const patchRequest = denied.requests.find(
+    (request) => request.init.method === 'PATCH',
+  )
+  assert.ok(patchRequest)
+  assert.deepEqual(requestBody(patchRequest), { status: 'ready' })
+  assert.equal(
+    memberStore.cardMutationError,
+    'Agents cannot approve specs or move cards to done',
+  )
+  assert.equal(memberStore.cardMutationState, 'idle')
+  assert.deepEqual(memberStore.selectedCard, memberSpec)
+  assert.ok(
+    !denied.requests.some((request) => request.url.includes('?assignee=')),
+  )
+})
+
+test('terminal, unknown-role and illegal transitions make no write or surface sanitized conflict', async () => {
+  const done = {
+    id: 11,
+    status: 'done',
+    title: 'Done card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  let requests = 0
+  const countingClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      requests += 1
+      throw new Error('Unexpected request')
+    },
+  })
+  const memberStore = useFreshStore()
+  memberStore.setCurrentRole('member')
+  memberStore.$patch({ detailsOpen: true, selectedCard: done, cards: [done] })
+  assert.equal(await memberStore.advanceCard(countingClient), false)
+  assert.equal(
+    memberStore.cardMutationError,
+    'This card cannot move to another stage.',
+  )
+  assert.equal(requests, 0)
+
+  const unknownRoleStore = useFreshStore()
+  unknownRoleStore.$patch({
+    detailsOpen: true,
+    selectedCard: { ...done, status: 'spec' },
+    cards: [done],
+  })
+  assert.equal(await unknownRoleStore.advanceCard(countingClient), false)
+  assert.equal(
+    unknownRoleStore.cardMutationError,
+    'You cannot move this card to the next stage.',
+  )
+  assert.equal(requests, 0)
+
+  const spec = { ...done, id: 12, status: 'spec', title: 'Spec card' }
+  const conflict = fakeMutationClient({
+    card: spec,
+    updated: spec,
+    board: [spec],
+    patchResponse: () =>
+      jsonResponse({ detail: 'Illegal card status transition' }, 409),
+  })
+  memberStore.$patch({ selectedCard: spec, cards: [spec] })
+  assert.equal(await memberStore.advanceCard(conflict.client), false)
+  assert.equal(
+    memberStore.cardMutationError,
+    'Illegal card status transition',
+  )
+  assert.deepEqual(memberStore.selectedCard, spec)
+})
+
+test('renders role-aware Edit and Next Stage actions', async () => {
+  async function renderDetails(status, role) {
+    return renderBoard(
+      {
+        loadState: 'ready',
+        cards: [card(1, status, 'Card')],
+        detailsOpen: true,
+        selectedCard: {
+          id: 1,
+          title: 'Card',
+          description: '',
+          status,
+          assignee: null,
+          assignee_id: null,
+        },
+        cardDetailsLoadState: 'ready',
+        commentsLoadState: 'ready',
+        comments: [],
+      },
+      role === undefined ? {} : { currentRole: role },
+    )
+  }
+
+  const memberSpec = await renderDetails('spec', 'member')
+  assert.ok(memberSpec.includes('>Edit</button>'))
+  assert.ok(memberSpec.includes('>Next Stage</button>'))
+  assert.ok(!memberSpec.includes('Delete'))
+  assert.ok(!memberSpec.includes('Add Comment'))
+
+  assert.ok((await renderDetails('ready', 'admin')).includes('>Next Stage</button>'))
+  assert.ok((await renderDetails('done', 'member')).includes('>Next Stage</button>'))
+
+  const agentSpec = await renderDetails('spec', 'agent')
+  assert.ok(agentSpec.includes('>Edit</button>'))
+  assert.ok(!agentSpec.includes('Next Stage'))
+
+  assert.ok(!(await renderDetails('review', 'agent')).includes('Next Stage'))
+  assert.ok((await renderDetails('ready', 'agent')).includes('>Next Stage</button>'))
+  assert.ok(
+    (await renderDetails('in_progress', 'agent')).includes('>Next Stage</button>'),
+  )
+  assert.ok(!(await renderDetails('spec', undefined)).includes('Next Stage'))
+})
+
+test('renders the edit form with Persian values and escapes mutation errors', async () => {
+  const html = await renderBoard(
+    {
+      loadState: 'ready',
+      cards: [card(1, 'spec', 'Board card')],
+      detailsOpen: true,
+      editOpen: true,
+      cardMutationError: '<img src=x onerror=alert(1)>',
+      selectedCard: {
+        id: 7,
+        title: 'عنوان فارسی',
+        description: 'توضیح <script>alert(1)</script>',
+        status: 'spec',
+        assignee: null,
+        assignee_id: null,
+      },
+      cardDetailsLoadState: 'ready',
+      commentsLoadState: 'ready',
+      comments: [],
+    },
+    { currentRole: 'member' },
+  )
+
+  assert.ok(html.includes('id="edit-card-title"'))
+  assert.ok(html.includes('value="عنوان فارسی"'))
+  assert.ok(html.includes('dir="auto"'))
+  assert.ok(html.includes('id="edit-card-description"'))
+  assert.ok(html.includes('توضیح &lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(html.includes('>Save Changes</button>'))
+  assert.ok(html.includes('>Cancel</button>'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'))
+  assert.ok(!html.includes('<img'))
+  assert.ok(!html.includes('<script>'))
+  assert.ok(!html.includes('Next Stage'))
+  assert.ok(!html.includes('Delete'))
+  assert.ok(!html.includes('Add Comment'))
 })

@@ -5,6 +5,7 @@ import BoardColumn from './BoardColumn.vue'
 import CardDetailsModal from './CardDetailsModal.vue'
 import { useCardsStore } from '../stores/cards'
 import type { Card } from '../board/board'
+import type { CardEditFields, UserRole } from '../board/cardDetails'
 
 const props = withDefaults(
   defineProps<{
@@ -13,6 +14,8 @@ const props = withDefaults(
      * supplies the verified positive integer user id; absent means unavailable.
      */
     currentUserId?: number | null
+    /** Injectable role dependency until the auth-migration batch. */
+    currentRole?: UserRole | null
   }>(),
   {
     currentUserId: null,
@@ -27,10 +30,14 @@ const {
   myCardsEnabled,
   canUseMyCards,
   filterNotice,
+  currentRole,
   selectedCard,
   detailsOpen,
+  editOpen,
   cardDetailsLoadState,
   cardDetailsError,
+  cardMutationState,
+  cardMutationError,
   comments,
   commentsLoadState,
   commentsError,
@@ -52,6 +59,16 @@ watch(
         cardsStore.currentUserId !== previousUserId)
     ) {
       void cardsStore.loadBoard()
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.currentRole,
+  (role) => {
+    if (role !== undefined) {
+      cardsStore.setCurrentRole(role)
     }
   },
   { immediate: true },
@@ -93,6 +110,22 @@ function closeCardDetails() {
       fallback?.focus()
     }
   })
+}
+
+function onStartEdit() {
+  cardsStore.startCardEdit()
+}
+
+function onCancelEdit() {
+  cardsStore.cancelCardEdit()
+}
+
+function onSaveEdit(fields: CardEditFields) {
+  void cardsStore.saveCardEdit(fields)
+}
+
+function onNextStage() {
+  void cardsStore.advanceCard()
 }
 
 const describedBy = computed(() =>
@@ -161,11 +194,19 @@ onMounted(() => {
       :card="selectedCard"
       :details-load-state="cardDetailsLoadState"
       :details-error="cardDetailsError"
+      :edit-open="editOpen"
+      :mutation-state="cardMutationState"
+      :mutation-error="cardMutationError"
       :comments="comments"
       :comments-load-state="commentsLoadState"
       :comments-error="commentsError"
       :viewer-id="props.currentUserId"
+      :viewer-role="currentRole"
       @close="closeCardDetails"
+      @start-edit="onStartEdit"
+      @cancel-edit="onCancelEdit"
+      @save-edit="onSaveEdit"
+      @next-stage="onNextStage"
     />
   </section>
 </template>

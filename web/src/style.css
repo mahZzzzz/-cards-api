@@ -192,6 +192,47 @@ body {
   white-space: pre-wrap;
 }
 
+.card-edit-form {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.card-edit-form label {
+  font-weight: 600;
+}
+
+.card-edit-form input,
+.card-edit-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  font: inherit;
+  color: #1f2937;
+  background: #ffffff;
+}
+
+.card-edit-form input:focus-visible,
+.card-edit-form textarea:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 1px;
+}
+
+.card-edit-form input:disabled,
+.card-edit-form textarea:disabled {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.card-edit-form .modal-actions {
+  margin-top: 0.5rem;
+}
+
+.card-mutation-error {
+  margin-top: 1rem;
+}
+
 .comments-section {
   margin-top: 1.5rem;
   padding-top: 1rem;
@@ -247,6 +288,21 @@ body {
 
 .modal-close-button:hover {
   background: #f1f5f9;
+}
+
+.modal-close-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.modal-primary-button {
+  border-color: #4f46e5;
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.modal-primary-button:hover {
+  background: #4338ca;
 }
 
 .modal-close-button:focus-visible {

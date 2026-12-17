@@ -1,38 +1,112 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Card, Comment } from '../board/board'
-import type { CardDetailsLoadState } from '../stores/cards'
+import type { CardDetailsLoadState, CardMutationState } from '../stores/cards'
 import {
   assignmentDisplay,
+  CARD_DESCRIPTION_MAX_LENGTH,
+  CARD_TITLE_MAX_LENGTH,
   formatCardDescription,
   formatCardStatus,
   getFocusableElements,
   isBackdropClick,
   isEscapeKey,
   nextFocusIndex,
+  nextStageAction,
+  type CardEditFields,
+  type UserRole,
 } from '../board/cardDetails'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     card: Card | null
     detailsLoadState: CardDetailsLoadState
     detailsError: string
+    editOpen?: boolean
+    mutationState?: CardMutationState
+    mutationError?: string
     comments: readonly Comment[]
     commentsLoadState: CardDetailsLoadState
     commentsError: string
     viewerId?: number | null
+    viewerRole?: UserRole | null
   }>(),
   {
+    editOpen: false,
+    mutationState: 'idle',
+    mutationError: '',
     viewerId: null,
+    viewerRole: null,
   },
 )
 
 const emit = defineEmits<{
   close: []
+  startEdit: []
+  cancelEdit: []
+  saveEdit: [fields: CardEditFields]
+  nextStage: []
 }>()
 
 const dialogRef = ref<HTMLElement | null>(null)
 const closeButtonRef = ref<HTMLButtonElement | null>(null)
+const editTitle = ref('')
+const editDescription = ref('')
+
+watch(
+  [() => props.editOpen, () => props.card],
+  ([open, card]) => {
+    if (open && card) {
+      editTitle.value = card.title
+      editDescription.value = card.description
+    }
+  },
+  { immediate: true },
+)
+
+const isSaving = computed(() => props.mutationState === 'saving')
+
+const nextStageDecision = computed(() =>
+  props.card ? nextStageAction(props.viewerRole, props.card.status) : null,
+)
+
+const showEdit = computed(
+  () =>
+    props.detailsLoadState === 'ready' &&
+    props.card !== null &&
+    !props.editOpen,
+)
+
+const showNextStage = computed(
+  () =>
+    props.detailsLoadState === 'ready' &&
+    props.card !== null &&
+    !props.editOpen &&
+    nextStageDecision.value?.visible === true,
+)
+
+const nextStageTitle = computed(
+  () => nextStageDecision.value?.message ?? undefined,
+)
+
+function submitEdit() {
+  if (isSaving.value) {
+    return
+  }
+
+  emit('saveEdit', {
+    title: editTitle.value,
+    description: editDescription.value,
+  })
+}
+
+function requestNextStage() {
+  if (isSaving.value) {
+    return
+  }
+
+  emit('nextStage')
+}
 
 function requestClose() {
   emit('close')
@@ -126,6 +200,46 @@ onBeforeUnmount(() => {
       >
         {{ detailsError }}
       </p>
+      <form
+        v-else-if="card && editOpen"
+        class="card-edit-form"
+        @submit.prevent="submitEdit"
+      >
+        <label for="edit-card-title">Title</label>
+        <input
+          id="edit-card-title"
+          v-model="editTitle"
+          type="text"
+          dir="auto"
+          :maxlength="CARD_TITLE_MAX_LENGTH"
+          required
+          :disabled="isSaving"
+        />
+
+        <label for="edit-card-description">Description</label>
+        <textarea
+          id="edit-card-description"
+          v-model="editDescription"
+          dir="auto"
+          rows="4"
+          :maxlength="CARD_DESCRIPTION_MAX_LENGTH"
+          :disabled="isSaving"
+        ></textarea>
+
+        <div class="modal-actions">
+          <button
+            type="button"
+            class="modal-close-button"
+            :disabled="isSaving"
+            @click="emit('cancelEdit')"
+          >Cancel</button>
+          <button
+            type="submit"
+            class="modal-close-button modal-primary-button"
+            :disabled="isSaving"
+          >{{ isSaving ? 'Saving...' : 'Save Changes' }}</button>
+        </div>
+      </form>
       <dl v-else-if="card" class="card-details-fields">
         <div class="card-detail-row">
           <dt>ID</dt>
@@ -148,6 +262,14 @@ onBeforeUnmount(() => {
           <dd dir="auto">{{ assignmentDisplay(card, viewerId) }}</dd>
         </div>
       </dl>
+
+      <p
+        v-if="mutationError"
+        class="modal-state board-state-error card-mutation-error"
+        role="alert"
+      >
+        {{ mutationError }}
+      </p>
 
       <section
         class="comments-section"
@@ -192,6 +314,21 @@ onBeforeUnmount(() => {
       </section>
 
       <div class="modal-actions">
+        <button
+          v-if="showEdit"
+          type="button"
+          class="modal-close-button modal-action-button"
+          :disabled="isSaving"
+          @click="emit('startEdit')"
+        >Edit</button>
+        <button
+          v-if="showNextStage"
+          type="button"
+          class="modal-close-button modal-action-button"
+          :title="nextStageTitle"
+          :disabled="isSaving"
+          @click="requestNextStage"
+        >Next Stage</button>
         <button
           ref="closeButtonRef"
           type="button"
