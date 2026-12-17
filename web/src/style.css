@@ -629,6 +629,34 @@ body {
   font-size: 0.85rem;
 }
 
+.assistant-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+}
+
+.assistant-proposal-actions button {
+  padding: 0.5rem 1rem;
+  border: 1px solid #635bdb;
+  border-radius: 0.5rem;
+  background: #635bdb;
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.assistant-proposal-actions button.secondary {
+  border-color: #cbd5e1;
+  background: #ffffff;
+  color: #243047;
+}
+
+.assistant-proposal-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 @media (max-width: 600px) {
   .assistant-input-row {
     flex-direction: column;

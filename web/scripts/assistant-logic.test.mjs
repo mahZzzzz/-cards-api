@@ -7,10 +7,13 @@ import {
 } from '../src/api/assistant.ts'
 import {
   ASSISTANT_ERROR_MESSAGE,
+  ASSISTANT_UNSUPPORTED_PROPOSAL_MESSAGE,
   describeProposal,
+  executeProposalConfirmation,
   mapAssistantProposal,
   mapAssistantReply,
   normalizeAssistantPrompt,
+  planProposalConfirmation,
   sanitizeAssistantError,
 } from '../src/assistant/assistant.ts'
 
@@ -139,6 +142,154 @@ test('normalizeAssistantPrompt trims while preserving Persian and ZWNJ', () => {
   assert.equal(normalizeAssistantPrompt('   '), '')
   assert.equal(normalizeAssistantPrompt(null), '')
   assert.equal(normalizeAssistantPrompt(42), '')
+})
+
+test('planProposalConfirmation maps supported proposals to exact legacy payloads', () => {
+  assert.deepEqual(
+    planProposalConfirmation({
+      action: 'create_card',
+      title: 'کارت\u200cجدید',
+      description: 'توضیح\u200c',
+      assignee: 'سارا\u200c',
+    }),
+    {
+      ok: true,
+      action: 'create_card',
+      payload: {
+        title: 'کارت\u200cجدید',
+        description: 'توضیح\u200c',
+        assignee: 'سارا\u200c',
+      },
+    },
+  )
+
+  assert.deepEqual(
+    planProposalConfirmation({
+      action: 'create_card',
+      title: 'No extras',
+    }),
+    {
+      ok: true,
+      action: 'create_card',
+      payload: { title: 'No extras', description: '' },
+    },
+  )
+
+  assert.deepEqual(
+    planProposalConfirmation({
+      action: 'create_card',
+      title: 'Empty assignee',
+      description: '',
+      assignee: '',
+    }),
+    {
+      ok: true,
+      action: 'create_card',
+      payload: { title: 'Empty assignee', description: '' },
+    },
+  )
+
+  assert.deepEqual(
+    planProposalConfirmation({
+      action: 'move_card',
+      card_id: 12,
+      status: 'in_progress',
+    }),
+    {
+      ok: true,
+      action: 'move_card',
+      cardId: 12,
+      payload: { status: 'in_progress' },
+    },
+  )
+
+  assert.deepEqual(
+    planProposalConfirmation({
+      action: 'add_comment',
+      card_id: 7,
+      author: 'علی\u200c',
+      text: 'نظر\u200c تازه',
+    }),
+    {
+      ok: true,
+      action: 'add_comment',
+      cardId: 7,
+      payload: { text: 'نظر\u200c تازه' },
+    },
+  )
+})
+
+test('planProposalConfirmation rejects unsupported and incomplete proposals locally', () => {
+  for (const proposal of [
+    null,
+    undefined,
+    {},
+    { action: 'delete_card', card_id: 1 },
+    { action: 'move_card', card_id: 0, status: 'review' },
+    { action: 'move_card', card_id: '1', status: 'review' },
+    { action: 'move_card', card_id: 1, status: 5 },
+    { action: 'add_comment', card_id: 1 },
+    { action: 'create_card', title: 5 },
+  ]) {
+    assert.deepEqual(planProposalConfirmation(proposal), {
+      ok: false,
+      message: ASSISTANT_UNSUPPORTED_PROPOSAL_MESSAGE,
+    })
+  }
+})
+
+test('executeProposalConfirmation uses only the existing card endpoints and payloads', async () => {
+  const calls = []
+  const client = {
+    async request(path, options = {}) {
+      calls.push({ path, options })
+      return {}
+    },
+  }
+  const createPlan = planProposalConfirmation({
+    action: 'create_card',
+    title: 'کارت\u200c',
+    description: 'توضیح',
+    assignee: 'علی\u200c',
+  })
+  const movePlan = planProposalConfirmation({
+    action: 'move_card',
+    card_id: 4,
+    status: 'review',
+  })
+  const commentPlan = planProposalConfirmation({
+    action: 'add_comment',
+    card_id: 9,
+    author: 'مریم\u200c',
+    text: 'سلام\u200c',
+  })
+  assert.ok(createPlan.ok && movePlan.ok && commentPlan.ok)
+
+  await executeProposalConfirmation(createPlan, client)
+  await executeProposalConfirmation(movePlan, client)
+  await executeProposalConfirmation(commentPlan, client)
+
+  assert.deepEqual(calls, [
+    {
+      path: '/cards',
+      options: {
+        method: 'POST',
+        body: {
+          title: 'کارت\u200c',
+          description: 'توضیح',
+          assignee: 'علی\u200c',
+        },
+      },
+    },
+    {
+      path: '/cards/4',
+      options: { method: 'PATCH', body: { status: 'review' } },
+    },
+    {
+      path: '/cards/9/comments',
+      options: { method: 'POST', body: { text: 'سلام\u200c' } },
+    },
+  ])
 })
 
 test('sanitizeAssistantError exposes safe client details and hides server failures', () => {

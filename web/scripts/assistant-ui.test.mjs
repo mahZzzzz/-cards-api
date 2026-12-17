@@ -11,7 +11,9 @@ const webRoot = fileURLToPath(new URL('..', import.meta.url))
 let server
 let BoardAssistant
 let useAssistantStore
+let useCardsStore
 let createApiClient
+let assistantLogic
 
 before(async () => {
   server = await createServer({
@@ -28,7 +30,9 @@ before(async () => {
   ;({ useAssistantStore } = await server.ssrLoadModule(
     '/src/stores/assistant.ts',
   ))
+  ;({ useCardsStore } = await server.ssrLoadModule('/src/stores/cards.ts'))
   ;({ createApiClient } = await server.ssrLoadModule('/src/api/client.ts'))
+  assistantLogic = await server.ssrLoadModule('/src/assistant/assistant.ts')
 })
 
 after(async () => {
@@ -63,6 +67,14 @@ function requestBody(request) {
 function useFreshStore() {
   setActivePinia(createPinia())
   return useAssistantStore()
+}
+
+function useFreshStores() {
+  setActivePinia(createPinia())
+  return {
+    assistant: useAssistantStore(),
+    cards: useCardsStore(),
+  }
 }
 
 async function renderPanel(patch = {}) {
@@ -201,7 +213,7 @@ test('renders the empty state and accessible prompt form', async () => {
   assert.ok(!html.includes('assistant-proposal'))
 })
 
-test('renders supported read-only proposals with legacy wording', async () => {
+test('renders supported proposals with legacy wording and Confirm/Cancel controls', async () => {
   const createHtml = await renderPanel({
     messages: [
       { id: 0, sender: 'user', text: 'کارت بساز' },
@@ -220,9 +232,13 @@ test('renders supported read-only proposals with legacy wording', async () => {
   assert.ok(createHtml.includes('Read-only preview. No changes have been made.'))
   assert.ok(createHtml.includes('role="note"'))
   assert.ok(createHtml.includes('aria-labelledby="assistant-proposal-title"'))
-  assert.ok(!createHtml.includes('assistant-proposal-actions'))
-  assert.ok(!createHtml.includes('>Confirm</button>'))
-  assert.ok(!createHtml.includes('>Cancel</button>'))
+  assert.ok(createHtml.includes('assistant-proposal-actions'))
+  assert.ok(createHtml.includes('role="group"'))
+  assert.ok(createHtml.includes('aria-label="Proposal actions"'))
+  assert.ok(createHtml.includes('id="assistant-confirm-btn"'))
+  assert.ok(createHtml.includes('id="assistant-cancel-btn"'))
+  assert.ok(createHtml.includes('>Confirm</button>'))
+  assert.ok(createHtml.includes('>Cancel</button>'))
 
   const moveHtml = await renderPanel({
     pendingProposal: {
@@ -421,5 +437,489 @@ test('a new prompt replaces or clears the earlier pending proposal without apply
       ['user', 'third prompt'],
       ['bot', 'No proposal this time'],
     ],
+  )
+})
+
+test('confirming create_card sends the exact payload and refreshes My Cards', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'کارت\u200cجدید',
+    description: 'توضیح\u200c فارسی',
+    assignee: 'سارا\u200c',
+  }
+  const created = {
+    id: 40,
+    title: proposal.title,
+    description: proposal.description,
+    status: 'spec',
+    assignee: proposal.assignee,
+    assignee_id: null,
+  }
+  const { client, requests } = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد آماده است.', proposal })
+    }
+
+    if (url === 'http://cards.test/cards' && init.method === 'POST') {
+      return jsonResponse(created, 201)
+    }
+
+    if (url === 'http://cards.test/cards?assignee=7' && init.method === 'GET') {
+      return jsonResponse([created])
+    }
+
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const { assistant, cards } = useFreshStores()
+  cards.$patch({ myCardsEnabled: true, currentUserId: 7 })
+
+  assert.equal(await assistant.submitPrompt('کارت بساز\u200c', client), true)
+  assert.equal(await assistant.confirmProposal(client), true)
+
+  assert.deepEqual(
+    requests.map((request) => [
+      request.init.method,
+      request.url,
+    ]),
+    [
+      ['POST', 'http://cards.test/assistant/chat'],
+      ['POST', 'http://cards.test/cards'],
+      ['GET', 'http://cards.test/cards?assignee=7'],
+    ],
+  )
+  assert.deepEqual(requestBody(requests[1]), {
+    title: 'کارت\u200cجدید',
+    description: 'توضیح\u200c فارسی',
+    assignee: 'سارا\u200c',
+  })
+  assert.equal(assistant.pendingProposal, null)
+  assert.equal(assistant.proposalState, 'idle')
+  assert.equal(assistant.proposalError, '')
+  assert.equal(assistant.noticeMessage, 'Change saved.')
+  assert.equal(
+    assistant.messages.at(-1).text,
+    assistantLogic.ASSISTANT_CONFIRMED_MESSAGE,
+  )
+  assert.equal(assistant.messages.at(-1).sender, 'bot')
+  assert.equal(cards.myCardsEnabled, true)
+  assert.deepEqual(cards.cards, [created])
+})
+
+test('confirming move_card and add_comment uses only their exact legacy payloads', async () => {
+  const moveProposal = {
+    action: 'move_card',
+    card_id: 12,
+    status: 'review',
+  }
+  const moveFake = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'حرکت کارت.', proposal: moveProposal })
+    }
+    if (url === 'http://cards.test/cards/12' && init.method === 'PATCH') {
+      return jsonResponse({
+        id: 12,
+        title: 'کارت',
+        description: '',
+        status: 'review',
+        assignee: null,
+        assignee_id: null,
+      })
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'GET') {
+      return jsonResponse([])
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const moveStores = useFreshStores()
+
+  assert.equal(
+    await moveStores.assistant.submitPrompt('کارت را منتقل کن', moveFake.client),
+    true,
+  )
+  assert.equal(
+    await moveStores.assistant.confirmProposal(moveFake.client),
+    true,
+  )
+  assert.deepEqual(
+    moveFake.requests.map((request) => [request.init.method, request.url]),
+    [
+      ['POST', 'http://cards.test/assistant/chat'],
+      ['PATCH', 'http://cards.test/cards/12'],
+      ['GET', 'http://cards.test/cards'],
+    ],
+  )
+  assert.deepEqual(requestBody(moveFake.requests[1]), { status: 'review' })
+
+  const commentProposal = {
+    action: 'add_comment',
+    card_id: 7,
+    author: 'علی\u200c',
+    text: 'نظر\u200c تازه',
+  }
+  const commentFake = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'افزودن نظر.', proposal: commentProposal })
+    }
+    if (url === 'http://cards.test/cards/7/comments' && init.method === 'POST') {
+      return jsonResponse(
+        {
+          id: 3,
+          card_id: 7,
+          author: 'علی\u200c',
+          text: commentProposal.text,
+        },
+        201,
+      )
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'GET') {
+      return jsonResponse([])
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const commentStores = useFreshStores()
+
+  assert.equal(
+    await commentStores.assistant.submitPrompt('نظر اضافه کن', commentFake.client),
+    true,
+  )
+  assert.equal(
+    await commentStores.assistant.confirmProposal(commentFake.client),
+    true,
+  )
+  assert.deepEqual(
+    commentFake.requests.map((request) => [request.init.method, request.url]),
+    [
+      ['POST', 'http://cards.test/assistant/chat'],
+      ['POST', 'http://cards.test/cards/7/comments'],
+      ['GET', 'http://cards.test/cards'],
+    ],
+  )
+  assert.deepEqual(requestBody(commentFake.requests[1]), {
+    text: 'نظر\u200c تازه',
+  })
+})
+
+test('cancel discards the pending proposal without any card request', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'لغو شود',
+    description: '',
+  }
+  const { client, requests } = fakeClient((url, init) => {
+    if (url !== 'http://cards.test/assistant/chat' || init.method !== 'POST') {
+      throw new Error(`Unexpected request: ${init.method} ${url}`)
+    }
+    return jsonResponse({ reply: 'پیشنهاد', proposal })
+  })
+  const store = useFreshStore()
+
+  assert.equal(await store.submitPrompt('یک کارت بساز', client), true)
+  assert.equal(requests.length, 1)
+  assert.equal(store.cancelProposal(), true)
+  assert.equal(store.cancelProposal(), false)
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(requests.length, 1)
+  assert.equal(store.pendingProposal, null)
+  assert.equal(store.proposalState, 'idle')
+  assert.equal(store.proposalError, '')
+  assert.equal(store.noticeMessage, assistantLogic.ASSISTANT_CANCELLED_MESSAGE)
+  assert.equal(
+    store.messages.at(-1).text,
+    assistantLogic.ASSISTANT_CANCELLED_MESSAGE,
+  )
+  assert.ok(
+    !requests.some((request) =>
+      new URL(request.url).pathname.startsWith('/cards'),
+    ),
+  )
+
+  const html = await renderPanel({
+    messages: store.messages,
+    pendingProposal: store.pendingProposal,
+    noticeMessage: store.noticeMessage,
+  })
+  assert.ok(!html.includes('assistant-proposal'))
+  assert.ok(html.includes(assistantLogic.ASSISTANT_CANCELLED_MESSAGE))
+})
+
+test('duplicate confirmation is blocked while saving and after success', async () => {
+  const proposal = {
+    action: 'move_card',
+    card_id: 5,
+    status: 'in_progress',
+  }
+  let releaseMutation
+  const mutationResponse = new Promise((resolve) => {
+    releaseMutation = resolve
+  })
+  const { client, requests } = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد', proposal })
+    }
+    if (url === 'http://cards.test/cards/5' && init.method === 'PATCH') {
+      return mutationResponse
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'GET') {
+      return jsonResponse([])
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const { assistant } = useFreshStores()
+
+  assert.equal(await assistant.submitPrompt('کارت را جلو ببر', client), true)
+  const first = assistant.confirmProposal(client)
+  assert.equal(assistant.proposalState, 'confirming')
+  assert.equal(assistant.isConfirmingProposal, true)
+  assert.deepEqual(assistant.pendingProposal, proposal)
+  assert.equal(await assistant.confirmProposal(client), false)
+  assert.equal(assistant.cancelProposal(), false)
+  assert.equal(await assistant.submitPrompt('پیام دیگر', client), false)
+  assert.equal(assistant.pendingProposal !== null, true)
+  assert.equal(
+    requests.filter(
+      (request) =>
+        request.url === 'http://cards.test/cards/5' &&
+        request.init.method === 'PATCH',
+    ).length,
+    1,
+  )
+
+  const busyHtml = await renderPanel({
+    messages: assistant.messages,
+    pendingProposal: proposal,
+    proposalState: 'confirming',
+  })
+  assert.ok(busyHtml.includes('aria-busy="true"'))
+  assert.ok(busyHtml.includes('Saving the confirmed change...'))
+  assert.match(
+    busyHtml,
+    /<button[^>]*id="assistant-confirm-btn"[^>]*\bdisabled\b/,
+  )
+  assert.match(
+    busyHtml,
+    /<button[^>]*id="assistant-cancel-btn"[^>]*\bdisabled\b/,
+  )
+  assert.match(
+    busyHtml,
+    /<input[^>]*id="assistant-input"[^>]*\bdisabled\b/,
+  )
+  assert.match(
+    busyHtml,
+    /<button[^>]*id="assistant-send-btn"[^>]*\bdisabled\b/,
+  )
+
+  releaseMutation(
+    jsonResponse({
+      id: 5,
+      title: 'کارت',
+      description: '',
+      status: 'in_progress',
+      assignee: null,
+      assignee_id: null,
+    }),
+  )
+  assert.equal(await first, true)
+  assert.equal(await assistant.confirmProposal(client), false)
+  assert.equal(assistant.pendingProposal, null)
+  assert.equal(
+    requests.filter(
+      (request) =>
+        request.url === 'http://cards.test/cards/5' &&
+        request.init.method === 'PATCH',
+    ).length,
+    1,
+  )
+  assert.equal(
+    requests.filter(
+      (request) =>
+        request.url === 'http://cards.test/cards' &&
+        request.init.method === 'GET',
+    ).length,
+    1,
+  )
+})
+
+test('failed confirmations keep the preview with sanitized errors and allow recovery', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'کارت\u200cنامعتبر',
+    description: '',
+  }
+  const scenarios = [
+    {
+      detail: 'عنوان <b>نامعتبر</b>\u0000',
+      status: 422,
+      expected: 'عنوان <b>نامعتبر</b>',
+    },
+    {
+      detail: 'Agents cannot approve specs or move cards to done',
+      status: 403,
+      expected: 'Agents cannot approve specs or move cards to done',
+    },
+    {
+      detail: 'Card not found',
+      status: 404,
+      expected: 'Card not found',
+    },
+    {
+      detail: 'Illegal card status transition',
+      status: 409,
+      expected: 'Illegal card status transition',
+    },
+    {
+      detail: 'Traceback token=secret',
+      status: 500,
+      expected: assistantLogic.ASSISTANT_CONFIRM_ERROR_MESSAGE,
+    },
+  ]
+
+  for (const scenario of scenarios) {
+    const { client, requests } = fakeClient((url, init) => {
+      if (url === 'http://cards.test/assistant/chat') {
+        return jsonResponse({ reply: 'پیشنهاد', proposal })
+      }
+      if (url === 'http://cards.test/cards' && init.method === 'POST') {
+        return jsonResponse({ detail: scenario.detail }, scenario.status)
+      }
+      throw new Error(`Unexpected request: ${init.method} ${url}`)
+    })
+    const store = useFreshStore()
+
+    assert.equal(await store.submitPrompt('بساز', client), true)
+    assert.equal(await store.confirmProposal(client), false)
+    assert.equal(store.proposalState, 'idle')
+    assert.equal(store.proposalError, scenario.expected)
+    assert.deepEqual(store.pendingProposal, proposal)
+    assert.equal(store.noticeMessage, '')
+    assert.equal(requests.length, 2)
+    assert.ok(!store.proposalError.includes('secret'))
+    assert.ok(
+      !requests.some(
+        (request) =>
+          request.url.startsWith('http://cards.test/cards') &&
+          request.init.method === 'GET',
+      ),
+    )
+  }
+
+  const networkFailure = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد', proposal })
+    }
+    throw new TypeError('fetch failed token=secret')
+  })
+  const networkStore = useFreshStore()
+  await networkStore.submitPrompt('بساز', networkFailure.client)
+  assert.equal(await networkStore.confirmProposal(networkFailure.client), false)
+  assert.equal(
+    networkStore.proposalError,
+    assistantLogic.ASSISTANT_CONFIRM_ERROR_MESSAGE,
+  )
+  assert.ok(!networkStore.proposalError.includes('secret'))
+  assert.deepEqual(networkStore.pendingProposal, proposal)
+
+  const errorHtml = await renderPanel({
+    messages: networkStore.messages,
+    pendingProposal: proposal,
+    proposalError: 'عنوان <b>نامعتبر</b>',
+  })
+  assert.ok(errorHtml.includes('role="alert"'))
+  assert.ok(errorHtml.includes('tabindex="-1"'))
+  assert.ok(
+    errorHtml.includes('عنوان &lt;b&gt;نامعتبر&lt;/b&gt;'),
+  )
+  assert.ok(!errorHtml.includes('<b>نامعتبر'))
+  assert.ok(errorHtml.includes('assistant-proposal-actions'))
+  assert.ok(errorHtml.includes('>Confirm</button>'))
+  assert.ok(errorHtml.includes('>Cancel</button>'))
+
+  const retryClient = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد', proposal })
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'POST') {
+      return jsonResponse(
+        {
+          id: 1,
+          title: proposal.title,
+          description: '',
+          status: 'spec',
+          assignee: null,
+          assignee_id: null,
+        },
+        201,
+      )
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'GET') {
+      return jsonResponse([])
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const retryStore = useFreshStore()
+  await retryStore.submitPrompt('بساز', retryClient.client)
+  retryStore.proposalError = 'temporary'
+  assert.equal(await retryStore.confirmProposal(retryClient.client), true)
+  assert.equal(retryStore.pendingProposal, null)
+  assert.equal(retryStore.proposalError, '')
+})
+
+test('a new prompt cannot confirm or apply an earlier proposal', async () => {
+  const proposalA = {
+    action: 'create_card',
+    title: 'First proposal',
+    description: '',
+  }
+  let releaseSecond
+  const secondResponse = new Promise((resolve) => {
+    releaseSecond = resolve
+  })
+  const { client, requests } = fakeClient((url, init) => {
+    if (url !== 'http://cards.test/assistant/chat' || init.method !== 'POST') {
+      throw new Error(`Unexpected mutation request: ${init.method} ${url}`)
+    }
+    if (requests.length === 1) {
+      return jsonResponse({ reply: 'First reply', proposal: proposalA })
+    }
+    return secondResponse
+  })
+  const store = useFreshStore()
+
+  assert.equal(await store.submitPrompt('first prompt', client), true)
+  assert.deepEqual(store.pendingProposal, proposalA)
+  const second = store.submitPrompt('second prompt', client)
+  assert.equal(store.pendingProposal, null)
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(requests.length, 2)
+  assert.ok(
+    !requests.some((request) =>
+      new URL(request.url).pathname.startsWith('/cards'),
+    ),
+  )
+
+  releaseSecond(jsonResponse({ reply: 'No proposal' }))
+  assert.equal(await second, true)
+  assert.equal(store.pendingProposal, null)
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(requests.length, 2)
+})
+
+test('unsupported proposals are rejected locally and cannot trigger a mutation', async () => {
+  const proposal = { action: 'delete_card', card_id: 1 }
+  const { client, requests } = fakeClient((url, init) => {
+    if (url !== 'http://cards.test/assistant/chat' || init.method !== 'POST') {
+      throw new Error(`Unexpected mutation request: ${init.method} ${url}`)
+    }
+    return jsonResponse({ reply: 'پیشنهاد', proposal })
+  })
+  const store = useFreshStore()
+
+  await store.submitPrompt('کارت را حذف کن', client)
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(requests.length, 1)
+  assert.equal(store.pendingProposal !== null, true)
+  assert.equal(store.proposalState, 'idle')
+  assert.equal(
+    store.proposalError,
+    assistantLogic.ASSISTANT_UNSUPPORTED_PROPOSAL_MESSAGE,
   )
 })
