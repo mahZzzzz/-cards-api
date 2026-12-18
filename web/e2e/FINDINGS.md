@@ -1,0 +1,135 @@
+# B2.6a Vue integration audit — findings for B2.6b
+
+This pass only added isolated browser acceptance tests and test infrastructure.
+No application, backend, database, migration, `.env`, generated schema or
+legacy frontend files were changed, so the findings below are documented for
+B2.6b rather than fixed here.
+
+## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
+
+**Observed behavior**
+
+- After logging in through `LoginForm` with a member, admin or agent account,
+  `CardsBoard` mounts as soon as `signIn` installs the session from
+  `POST /auth/login` (before `POST /auth/me` completes).
+- The immediate role watcher sets `cardsStore.currentRole` from that session.
+  Then `hydrateIdentity` receives the verified `id` and calls `setSession`,
+  bumping `sessionEpoch`. `bindAuthSessionReset` resets the cards store,
+  including `currentRole = null` and `currentUserId = null`.
+- The `effectiveUserId` watcher runs again because `currentUserId` changes
+  from `null` to the verified id. The `effectiveRole` watcher does **not** run
+  again because the role string did not change, leaving `currentRole` null in
+  the store even though the UI receives the correct role prop from the auth
+  store.
+
+**User-visible effects**
+
+- Member/admin/agent clicking **Next Stage** after a fresh login gets the local
+  refusal "You cannot move this card to the next stage." and no PATCH is sent.
+- An admin sees **Delete** (the dialog uses the correct role prop) but clicking
+  it after confirming gets "You do not have permission to delete cards." and no
+  DELETE is sent.
+- An agent's allowed Next Stage moves (for example `ready -> in_progress`) are
+  refused the same way locally; forbidden agent moves remain hidden as expected.
+- Reloading the page restores the stored session and hydrates before mount, so
+  these actions work after a reload in the current implementation. That
+  isolates the defect to the fresh-login hydration race.
+
+**Acceptance tests**
+
+- `e2e/board.spec.ts`: "status transitions advance member cards..." and
+  "fresh UI login admin deletion is blocked by the role-reset defect" are
+  marked `test.fail` with this B2.6b reference. The restored-session variants
+  pass and confirm the underlying PATCH/DELETE flows.
+- Likely fix area: make fresh-login `signIn` atomic before mounting the
+  authenticated shell, or re-apply role after a session reset / make the role
+  watcher independent of deduplicated computed values.
+
+## 2. Duplicate mutations after a lost response (medium)
+
+**Observed behavior**
+
+- Manual **Create Card**: if the server creates the card but the response is
+  lost (browser sees a network failure), the modal shows "Could not create the
+  card." and keeps the form open. Retrying sends a second `POST /cards` and
+  creates a duplicate card.
+- **Add Comment**: a lost response after the server stored the comment shows
+  "Could not add the comment."; retrying sends a second `POST` and creates a
+  duplicate comment.
+- **Assistant Confirm**: a lost response after `create_card` is applied keeps
+  the proposal pending with "Could not apply the change."; retrying Confirm
+  creates a second card.
+- The same response-loss retry risk applies to the PRD sequential
+  `POST /cards` loop for any draft whose response is lost.
+- In-flight guards do work for ordinary delays: during a held Create Card
+  request the button shows "Creating..." and is disabled, and only one POST is
+  recorded.
+
+**Acceptance tests**
+
+- `e2e/resilience.spec.ts`: lost-response duplicate tests for Create Card,
+  comments and Assistant confirmation, plus the delayed in-flight guard test.
+- Likely B2.6b direction: client idempotency keys or a safer retry/refresh
+  strategy; at minimum surface the ambiguity that the mutation may have
+  succeeded.
+
+## 3. Delayed logout keeps the previous session active (medium)
+
+**Observed behavior**
+
+- `authStore.signOut` awaits `POST /auth/logout` before clearing local state.
+- While the logout request is held, the app still shows the authenticated shell,
+  the session remains in `sessionStorage`, the board/PRD/assistant remain
+  interactive, and only the Log out button is disabled with "Logging out...".
+- If the logout request never resolves, local sign-out never completes.
+- If logout returns 500, the local session is still cleared and no expired
+  banner remains (covered by a passing browser test).
+
+**Acceptance tests**
+
+- `e2e/auth.spec.ts`: "delayed logout keeps the old session active until the
+  server responds"; `e2e/resilience.spec.ts`: "a failed logout still clears
+  local state when the server returns an error".
+- Likely B2.6b direction: clear local session/UI immediately (or with a bounded
+  timeout) and send the logout request best-effort, or disable the rest of the
+  shell while sign-out is in flight.
+
+## 4. Session-expiry banner is not focused on initial mount (low / accessibility)
+
+- On a 401 expiry, `LoginForm` mounts with `sessionExpiredMessage` already set.
+  The error is rendered as `role="alert"`, but its watcher is not immediate, so
+  focus goes to the Username input rather than the banner. Invalid-credential
+  errors submitted while the form is already mounted do focus the error.
+- Covered by `e2e/auth.spec.ts` ("session expiry on a 401...").
+
+## 5. Fresh login triggers duplicate board loads (low, related to finding 1)
+
+- Because `CardsBoard` mounts before `/auth/me` completes and then reacts to the
+  `sessionEpoch` increment after hydration, a fresh UI login performs two
+  `GET /cards` loads (the observed 403 test saw the first forced 403 followed by
+  a second successful load). This is also the mechanism behind the role reset
+  in finding 1.
+- `loadBoard` has no per-request sequence guard (only a session epoch guard),
+  so overlapping loads from rapid filter changes could resolve out of order in
+  future work; the tested My Cards/All Cards flows were consistent.
+
+## Verified without findings
+
+- Login/logout UI, invalid-credential and expired-session messages, legacy
+  id-less session hydration via `/auth/me`, session reload restore, and session
+  switching with session-scoped state reset.
+- Board columns/order/server card order, Persian text and `dir="auto"` with RTL
+  computed direction, modal keyboard focus entry/trap/Escape/backdrop and focus
+  restoration, Create modal validation/focus.
+- Card editing (trim/Persian/validation), assignments (account ID, Assign to
+  me, legacy name, removal, conflict/validation), comments, admin/non-admin
+  Delete visibility and confirmation flow after session restore, My Cards
+  filtering and All Cards/My Cards consistency after mutations.
+- PRD multipart upload with OCR flag, Persian drafts and ambiguities, advisory
+  duplicate warning wording/scores without blocking selection, no-selection
+  feedback and native confirm before sequential posting.
+- Assistant chat stays read-only until explicit Confirm; Cancel sends no
+  mutation and restores input focus; Confirm uses the existing create/move/
+  comment endpoints and refreshes the active board.
+- 403 handling on board load and card mutations keeps the session; 401 expiry
+  returns to login with cleared storage.

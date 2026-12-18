@@ -26,6 +26,19 @@ npm run openapi:generate
   OpenAPI document to `src/api/openapi.json` without starting Uvicorn, entering
   the application lifespan, or opening a database connection, then regenerates
   the typed definitions in `src/api/schema.d.ts`.
+- `npm run test:browser` runs the isolated Playwright browser acceptance suite
+  in `e2e/`. It starts a disposable in-memory mock API on
+  `http://127.0.0.1:5181` and a Vite test server on `http://127.0.0.1:5180`
+  whose `/auth`, `/cards`, `/health`, `/prd` and `/assistant` proxy points only
+  at that mock (never the real backend on port 8000). It uses the installed
+  Chrome channel by default (`PLAYWRIGHT_CHANNEL=msedge` selects Edge); no
+  browser binary is downloaded by the workspace scripts. The suite covers
+  login/logout, roles, Board, My Cards, Card Details, editing, status
+  transitions, assignment, comments, deletion, manual Create Card, PRD Preview
+  and duplicate warnings, Board Assistant Confirm/Cancel, keyboard focus,
+  Persian rendering, session expiry/switching, 403 handling and network
+  failure behavior. Known findings deferred to B2.6b are recorded in
+  `e2e/FINDINGS.md`.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
