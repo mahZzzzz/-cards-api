@@ -21,6 +21,7 @@ let previewPrd
 let chatWithAssistant
 let CardsBoard
 let App
+let LoginForm
 let sessionLogic
 
 before(async () => {
@@ -55,6 +56,9 @@ before(async () => {
     '/src/components/CardsBoard.vue',
   ))
   ;({ default: App } = await server.ssrLoadModule('/src/App.vue'))
+  ;({ default: LoginForm } = await server.ssrLoadModule(
+    '/src/components/LoginForm.vue',
+  ))
   sessionLogic = await server.ssrLoadModule('/src/auth/session.ts')
 })
 
@@ -586,4 +590,462 @@ test('auth session identity and role drive My Cards and permission-aware UI', as
 
   const appHtml = await renderToString(createSSRApp(App))
   assert.ok(appHtml.includes('Signed in as bob (member)'))
+})
+
+test('login submits the exact payload, persists the session and hydrates identity', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  const requests = []
+  const client = createAppApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      requests.push({ url: target, init })
+      if (target.endsWith('/auth/login')) {
+        return jsonResponse({
+          access_token: 'new-token',
+          token_type: 'bearer',
+          username: 'alice',
+          role: 'member',
+        })
+      }
+      if (target.endsWith('/auth/me')) {
+        return jsonResponse({ id: 12, username: 'alice', role: 'member' })
+      }
+      throw new Error(`unexpected ${target}`)
+    },
+  })
+
+  const signedIn = await auth.signIn(
+    { username: '  alice  ', password: ' secret ' },
+    client,
+    storage,
+  )
+
+  assert.equal(signedIn, true)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].url, 'http://cards.test/auth/login')
+  assert.equal(requests[0].init.method, 'POST')
+  assert.equal(requests[0].init.headers.Authorization, undefined)
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    username: 'alice',
+    password: ' secret ',
+  })
+  assert.equal(requests[1].url, 'http://cards.test/auth/me')
+  assert.equal(requests[1].init.method, 'GET')
+  assert.equal(requests[1].init.headers.Authorization, 'Bearer new-token')
+  assert.deepEqual(auth.session, {
+    token: 'new-token',
+    username: 'alice',
+    role: 'member',
+    id: 12,
+  })
+  assert.deepEqual(
+    JSON.parse(storage.getItem(sessionLogic.SESSION_STORAGE_KEY)),
+    auth.session,
+  )
+  assert.equal(auth.isAuthenticated, true)
+  assert.equal(auth.isSigningIn, false)
+  assert.equal(auth.loginError, '')
+  assert.equal(auth.sessionExpiredMessage, '')
+})
+
+test('login failures keep the exact legacy messages and never leak details', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  const invalidClient = createAppApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () =>
+      jsonResponse({ detail: '<b>Invalid username or password</b>' }, 401),
+  })
+
+  const invalid = await auth.signIn(
+    { username: 'alice', password: 'wrong' },
+    invalidClient,
+    storage,
+  )
+
+  assert.equal(invalid, false)
+  assert.equal(auth.loginError, 'Invalid username or password.')
+  assert.equal(auth.session, null)
+  assert.equal(auth.isAuthenticated, false)
+  assert.equal(auth.isSigningIn, false)
+  assert.equal(auth.sessionExpiredMessage, '')
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+
+  const genericAuth = useFreshAuth()
+  const genericClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () =>
+      jsonResponse(
+        { detail: '<img src=x onerror=alert(1)>secret stack trace' },
+        500,
+      ),
+  })
+  const failed = await genericAuth.signIn(
+    { username: 'alice', password: 'wrong' },
+    genericClient,
+    storage,
+  )
+
+  assert.equal(failed, false)
+  assert.equal(genericAuth.loginError, 'Sign in failed. Please try again.')
+  assert.equal(genericAuth.session, null)
+  assert.equal(genericAuth.sessionExpiredMessage, '')
+  assert.ok(!genericAuth.loginError.includes('<img'))
+  assert.ok(!genericAuth.loginError.includes('secret'))
+
+  const malformedAuth = useFreshAuth()
+  const malformedClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () =>
+      jsonResponse({
+        access_token: 'bad-role-token',
+        username: 'alice',
+        role: 'owner',
+      }),
+  })
+  assert.equal(
+    await malformedAuth.signIn(
+      { username: 'alice', password: 'pw' },
+      malformedClient,
+      storage,
+    ),
+    false,
+  )
+  assert.equal(malformedAuth.loginError, 'Sign in failed. Please try again.')
+  assert.equal(malformedAuth.session, null)
+})
+
+test('logout posts the bearer token best-effort and always clears the session', async () => {
+  for (const outcome of ['success', 'http-error', 'network-error', '401']) {
+    const storage = memoryStorage()
+    const restoreStorage = installGlobalSessionStorage(storage)
+    try {
+      const auth = useFreshAuth()
+      auth.setSession(
+        { token: 'logout-token', username: 'alice', role: 'member', id: 7 },
+        storage,
+      )
+      const requests = []
+      const fetchImpl = async (url, init) => {
+        requests.push({ url: String(url), init })
+        if (outcome === 'success') {
+          return new Response(null, { status: 204 })
+        }
+        if (outcome === 'network-error') {
+          throw new TypeError('network down')
+        }
+        if (outcome === '401') {
+          return jsonResponse({ detail: 'Invalid or expired token' }, 401)
+        }
+        return jsonResponse({ detail: 'server error' }, 500)
+      }
+      const client = createAppApiClient({
+        baseUrl: 'http://cards.test',
+        fetchImpl,
+      })
+
+      await auth.signOut(client, storage)
+
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, 'http://cards.test/auth/logout')
+      assert.equal(requests[0].init.method, 'POST')
+      assert.equal(
+        requests[0].init.headers.Authorization,
+        'Bearer logout-token',
+      )
+      assert.equal(auth.session, null)
+      assert.equal(auth.isAuthenticated, false)
+      assert.equal(auth.isSigningOut, false)
+      assert.equal(auth.sessionExpiredMessage, '')
+      assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+    } finally {
+      restoreStorage()
+    }
+  }
+})
+
+test('logout with no active session clears local state without a request', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  let requests = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () => {
+      requests += 1
+      return new Response(null, { status: 204 })
+    },
+  })
+
+  await auth.signOut(client, storage)
+
+  assert.equal(requests, 0)
+  assert.equal(auth.session, null)
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+})
+
+test('switching users through login resets board, PRD and assistant state', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  auth.setSession(
+    { token: 'old-token', username: 'alice', role: 'member', id: 7 },
+    storage,
+  )
+  const cardsStore = useCardsStore()
+  const prdStore = usePrdPreviewStore()
+  const assistantStore = useAssistantStore()
+  cardsStore.$patch({
+    cards: [card(1, 'spec', 'Alice card')],
+    loadState: 'ready',
+    myCardsEnabled: true,
+    currentUserId: 7,
+  })
+  prdStore.$patch({
+    drafts: [{ id: 1, title: 'Alice draft' }],
+    previewState: 'ready',
+    ambiguities: ['Alice ambiguity'],
+  })
+  assistantStore.$patch({
+    messages: [{ id: 0, sender: 'user', text: 'Alice prompt' }],
+    pendingProposal: { action: 'create_card', title: 'Alice proposal' },
+    requestState: 'idle',
+  })
+
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url) => {
+      const target = String(url)
+      if (target.endsWith('/auth/login')) {
+        return jsonResponse({
+          access_token: 'new-token',
+          username: 'bob',
+          role: 'admin',
+        })
+      }
+      if (target.endsWith('/auth/me')) {
+        return jsonResponse({ id: 8, username: 'bob', role: 'admin' })
+      }
+      throw new Error(`unexpected ${target}`)
+    },
+  })
+
+  const signedIn = await auth.signIn(
+    { username: 'bob', password: 'pw' },
+    client,
+    storage,
+  )
+
+  assert.equal(signedIn, true)
+  assert.equal(auth.token, 'new-token')
+  assert.equal(auth.currentUserId, 8)
+  assert.equal(auth.currentRole, 'admin')
+  assert.deepEqual(cardsStore.cards, [])
+  assert.equal(cardsStore.loadState, 'idle')
+  assert.equal(cardsStore.myCardsEnabled, false)
+  assert.equal(cardsStore.currentUserId, null)
+  assert.equal(cardsStore.currentRole, null)
+  assert.deepEqual(prdStore.drafts, [])
+  assert.equal(prdStore.previewState, 'idle')
+  assert.deepEqual(prdStore.ambiguities, [])
+  assert.deepEqual(assistantStore.messages, [])
+  assert.equal(assistantStore.pendingProposal, null)
+})
+
+test('a stale login response cannot restore a session after logout', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  const started = deferred()
+  const response = deferred()
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url) => {
+      const target = String(url)
+      if (target.endsWith('/auth/login')) {
+        started.resolve()
+        return response.promise
+      }
+      if (target.endsWith('/auth/logout')) {
+        return new Response(null, { status: 204 })
+      }
+      throw new Error(`unexpected ${target}`)
+    },
+  })
+
+  const pending = auth.signIn(
+    { username: 'alice', password: 'pw' },
+    client,
+    storage,
+  )
+  await started.promise
+  await auth.signOut(client, storage)
+  response.resolve(
+    jsonResponse({
+      access_token: 'late-token',
+      username: 'alice',
+      role: 'member',
+    }),
+  )
+
+  assert.equal(await pending, false)
+  assert.equal(auth.session, null)
+  assert.equal(auth.isAuthenticated, false)
+  assert.equal(auth.loginState, 'idle')
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+})
+
+test('a stale /auth/me response cannot overwrite a logout during hydration', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  const meStarted = deferred()
+  const meResponse = deferred()
+  const requests = []
+  const client = createAppApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      requests.push({ url: target, init })
+      if (target.endsWith('/auth/login')) {
+        return jsonResponse({
+          access_token: 'hydrate-token',
+          username: 'alice',
+          role: 'member',
+        })
+      }
+      if (target.endsWith('/auth/me')) {
+        meStarted.resolve()
+        return meResponse.promise
+      }
+      if (target.endsWith('/auth/logout')) {
+        return new Response(null, { status: 204 })
+      }
+      throw new Error(`unexpected ${target}`)
+    },
+  })
+
+  const pending = auth.signIn(
+    { username: 'alice', password: 'pw' },
+    client,
+    storage,
+  )
+  await meStarted.promise
+  assert.equal(auth.token, 'hydrate-token')
+
+  await auth.signOut(client, storage)
+  assert.equal(auth.session, null)
+  meResponse.resolve(
+    jsonResponse({ id: 5, username: 'alice', role: 'admin' }),
+  )
+
+  assert.equal(await pending, false)
+  assert.equal(auth.session, null)
+  assert.equal(auth.currentRole, null)
+  assert.equal(auth.sessionExpiredMessage, '')
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+  const logoutRequest = requests.find((request) =>
+    request.url.endsWith('/auth/logout'),
+  )
+  assert.ok(logoutRequest)
+  assert.equal(
+    logoutRequest.init.headers.Authorization,
+    'Bearer hydrate-token',
+  )
+})
+
+test('signed-out shell shows accessible login and hides authenticated operations', async () => {
+  const storage = memoryStorage()
+  const restoreStorage = installGlobalSessionStorage(storage)
+  try {
+    const auth = useFreshAuth()
+    auth.restoreSession(storage)
+    const loginHtml = await renderToString(createSSRApp(LoginForm))
+
+    assert.ok(loginHtml.includes('id="login-form"'))
+    assert.ok(loginHtml.includes('for="login-username">Username</label>'))
+    assert.ok(loginHtml.includes('for="login-password">Password</label>'))
+    assert.ok(
+      /<input[^>]*id="login-username"[^>]*type="text"[^>]*autocomplete="username"[^>]*required/.test(
+        loginHtml,
+      ),
+    )
+    assert.ok(
+      /<input[^>]*id="login-password"[^>]*type="password"[^>]*autocomplete="current-password"[^>]*required/.test(
+        loginHtml,
+      ),
+    )
+    assert.ok(loginHtml.includes('id="login-submit-btn"'))
+    assert.ok(loginHtml.includes('Sign In'))
+
+    const appHtml = await renderToString(createSSRApp(App))
+    assert.ok(appHtml.includes('id="login-form"'))
+    assert.ok(!appHtml.includes('id="logout-btn"'))
+    assert.ok(!appHtml.includes('Create Card'))
+    assert.ok(!appHtml.includes('id="prd-file"'))
+    assert.ok(!appHtml.includes('id="assistant-input"'))
+    assert.ok(!appHtml.includes('My Cards'))
+  } finally {
+    restoreStorage()
+  }
+})
+
+test('login errors render as escaped text and do not inject markup', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async () =>
+      jsonResponse(
+        { detail: '<img src=x onerror=alert(1)>' },
+        500,
+      ),
+  })
+
+  await auth.signIn(
+    { username: 'alice', password: 'pw' },
+    client,
+    storage,
+  )
+
+  assert.equal(auth.loginError, 'Sign in failed. Please try again.')
+  const rendered = await renderToString(createSSRApp(LoginForm))
+  assert.ok(rendered.includes('Sign in failed. Please try again.'))
+  assert.ok(rendered.includes('role="alert"'))
+  assert.ok(!rendered.includes('<img'))
+
+  auth.loginError = '<script>alert(1)</script>'
+  const escaped = await renderToString(createSSRApp(LoginForm))
+  assert.ok(!escaped.includes('<script>alert(1)</script>'))
+  assert.ok(escaped.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+})
+
+test('authenticated shell keeps agent permissions and exposes logout', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  auth.setSession(
+    { token: 'agent-token', username: 'carol', role: 'agent', id: 9 },
+    storage,
+  )
+  const cardsStore = useCardsStore()
+  cardsStore.$patch({
+    loadState: 'ready',
+    cards: [card(3, 'spec', 'Agent card')],
+    detailsOpen: true,
+    detailsRequestId: 1,
+    selectedCard: card(3, 'spec', 'Agent card'),
+    cardDetailsLoadState: 'ready',
+    commentsLoadState: 'ready',
+    comments: [],
+  })
+
+  const boardHtml = await renderToString(createSSRApp(CardsBoard))
+  assert.ok(boardHtml.includes('>Edit</button>'))
+  assert.ok(!boardHtml.includes('Next Stage'))
+  assert.ok(!boardHtml.includes('Delete'))
+
+  const appHtml = await renderToString(createSSRApp(App))
+  assert.ok(appHtml.includes('id="logout-btn"'))
+  assert.ok(appHtml.includes('Log out'))
+  assert.ok(appHtml.includes('Signed in as carol (agent)'))
+  assert.ok(appHtml.includes('id="prd-file"'))
+  assert.ok(appHtml.includes('id="assistant-input"'))
 })

@@ -23,7 +23,11 @@ export function getCurrentUser(
   return client.request<MeResponse>('/auth/me', { signal: options?.signal })
 }
 
-/** POST /auth/login using the generated OpenAPI contract. */
+/**
+ * POST /auth/login using the generated OpenAPI contract. Matches the legacy
+ * credential exchange: no bearer token is attached and a 401 is an ordinary
+ * invalid-credentials error rather than an expired session.
+ */
 export function login(
   client: ApiClient,
   credentials: LoginRequest,
@@ -31,6 +35,8 @@ export function login(
   return client.request<LoginResponse>('/auth/login', {
     method: 'POST',
     body: credentials,
+    skipAuth: true,
+    suppressUnauthorizedHandler: true,
   })
 }
 

@@ -55,20 +55,22 @@ proxy (empty base URL); production builds default to
   hydrates legacy sessions without an `id` via `GET /auth/me`, and exposes the
   legacy expired-session message after a 401.
 - `src/api/auth.ts` provides typed wrappers for `GET /auth/me`,
-  `POST /auth/login` and `POST /auth/logout`. Login/logout screens and forms
-  remain out of scope until B2.5b.
+  `POST /auth/login` and `POST /auth/logout`. The auth store exposes `signIn`
+  and `signOut`; `LoginForm.vue` renders the accessible credential form and
+  the authenticated shell renders the logout control. Login/logout reset
+  session-scoped board, My Cards, PRD and Assistant state through the shared
+  session epoch.
 
 ## Ownership boundaries for future migration batches
 
 - **Backend contract**: the FastAPI application owns routes, validation,
   roles, error contracts and OpenAPI output. This workspace only consumes the
   generated schema; it does not change backend behavior or CORS.
-- **Auth/session**: the existing vanilla frontend still owns authentication
-  UI, login/logout flows and its own session handling until cutover. Within
-  Vue, `src/stores/auth.ts` owns the session foundation (restoration, per-tab
-  storage compatibility, identity/role exposure, `/auth/me` hydration, token
-  injection and centralized 401 handling). Login/logout screens are deferred
-  to B2.5b; do not create another Vue session store.
+- **Auth/session**: the existing vanilla frontend still owns the active
+  authentication UI until cutover. Within Vue, `src/stores/auth.ts` is the
+  single session owner (restoration, per-tab storage compatibility,
+  identity/role exposure, `/auth/me` hydration, login/logout, token injection
+  and centralized 401 handling). Do not create another Vue session store.
 - **Existing frontend**: `frontend/index.html`, `app.js`, `ui-logic.js` and
   `style.css` stay functional and unchanged until a feature slice is explicitly
   cut over. Migration batches must not mount Vue into existing DOM elements or

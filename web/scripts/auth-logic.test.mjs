@@ -17,6 +17,13 @@ import {
   login,
   logout,
 } from '../src/api/auth.ts'
+import {
+  buildLoginCredentials,
+  INVALID_CREDENTIALS_MESSAGE,
+  LOGIN_FAILED_MESSAGE,
+  loginErrorMessage,
+  mapLoginResponse,
+} from '../src/auth/login.ts'
 
 function memoryStorage() {
   const data = new Map()
@@ -210,6 +217,87 @@ test('typed auth wrappers target the generated auth contracts', async () => {
     username: 'alice',
     password: 'secret',
   })
+})
+
+test('login helpers preserve legacy messages and reject malformed responses', () => {
+  assert.deepEqual(
+    buildLoginCredentials({ username: '  alice  ', password: ' secret ' }),
+    { username: 'alice', password: ' secret ' },
+  )
+  assert.equal(buildLoginCredentials(null), null)
+  assert.equal(buildLoginCredentials({ username: 7, password: 'x' }), null)
+  assert.equal(buildLoginCredentials({ username: 'a' }), null)
+
+  assert.deepEqual(
+    mapLoginResponse({
+      access_token: 'token-1',
+      token_type: 'bearer',
+      username: 'alice',
+      role: 'member',
+      ignored: true,
+    }),
+    { token: 'token-1', username: 'alice', role: 'member' },
+  )
+  assert.equal(
+    mapLoginResponse({
+      access_token: 'token-1',
+      username: 'alice',
+      role: 'owner',
+    }),
+    null,
+  )
+  assert.equal(mapLoginResponse(null), null)
+
+  assert.equal(
+    loginErrorMessage(new ApiError(401, { detail: '<b>leak</b>' })),
+    INVALID_CREDENTIALS_MESSAGE,
+  )
+  assert.equal(
+    loginErrorMessage(new ApiError(500, { detail: 'secret stack' })),
+    LOGIN_FAILED_MESSAGE,
+  )
+  assert.equal(loginErrorMessage(new Error('network down')), LOGIN_FAILED_MESSAGE)
+  assert.equal(INVALID_CREDENTIALS_MESSAGE, 'Invalid username or password.')
+  assert.equal(LOGIN_FAILED_MESSAGE, 'Sign in failed. Please try again.')
+})
+
+test('login request carries only the exact credentials without bearer or 401 hook', async () => {
+  const requests = []
+  let unauthorized = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    getAccessToken: () => 'existing-token',
+    onUnauthorized: () => {
+      unauthorized += 1
+    },
+    fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), init })
+      return jsonResponse({ detail: 'Invalid username or password' }, 401)
+    },
+  })
+
+  await assert.rejects(
+    () => login(client, { username: 'alice', password: 'wrong' }),
+    (error) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.status, 401)
+      return true
+    },
+  )
+
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, 'http://cards.test/auth/login')
+  assert.equal(requests[0].init.method, 'POST')
+  assert.equal(requests[0].init.headers.Authorization, undefined)
+  assert.equal(
+    requests[0].init.headers['Content-Type'],
+    'application/json',
+  )
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    username: 'alice',
+    password: 'wrong',
+  })
+  assert.equal(unauthorized, 0)
 })
 
 test('client injects one provider token and reports the token on 401 only', async () => {

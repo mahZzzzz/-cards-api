@@ -58,6 +58,16 @@ export interface ApiRequestOptions {
   query?: Record<string, ApiQueryValue>
   headers?: Record<string, string>
   signal?: AbortSignal
+  /**
+   * Credential exchanges such as `POST /auth/login` must not inherit an
+   * existing bearer token.
+   */
+  skipAuth?: boolean
+  /**
+   * A login 401 means bad credentials, not an expired session, so it must
+   * never trigger the centralized logout handler.
+   */
+  suppressUnauthorizedHandler?: boolean
 }
 
 export class ApiError extends Error {
@@ -141,7 +151,9 @@ export function createApiClient(options: ApiClientOptions) {
     requestOptions: ApiRequestOptions = {},
   ): Promise<TResponse> {
     const headers: Record<string, string> = { ...requestOptions.headers }
-    const token = options.getAccessToken?.() ?? null
+    const token = requestOptions.skipAuth
+      ? null
+      : (options.getAccessToken?.() ?? null)
     const fetchImpl = options.fetchImpl ?? globalThis.fetch
 
     if (token && !hasHeader(headers, 'Authorization')) {
@@ -187,7 +199,10 @@ export function createApiClient(options: ApiClientOptions) {
     if (!response.ok) {
       const error = new ApiError(response.status, payload)
 
-      if (response.status === 401) {
+      if (
+        response.status === 401 &&
+        !requestOptions.suppressUnauthorizedHandler
+      ) {
         options.onUnauthorized?.(error, { token })
       }
 
