@@ -26,6 +26,11 @@ export type ApiOperationResponse<
 
 export type ApiQueryValue = string | number | boolean | null | undefined
 
+export interface ApiUnauthorizedContext {
+  /** Bearer token that was attached to the failed request, if any. */
+  readonly token: string | null
+}
+
 export interface ApiClientOptions {
   /** Base URL without a trailing slash. An empty string targets the same origin. */
   baseUrl: string
@@ -33,9 +38,18 @@ export interface ApiClientOptions {
   fetchImpl?: typeof fetch
   /**
    * Optional bearer-token provider owned by the caller. The client never
-   * reads or writes localStorage and never handles login, logout or 401 flows.
+   * reads or writes browser storage.
    */
   getAccessToken?: () => string | null | undefined
+  /**
+   * Centralized 401 hook. It receives the token that was presented on the
+   * failed request so callers can ignore stale responses from an earlier
+   * session. 403 responses never invoke this hook.
+   */
+  onUnauthorized?: (
+    error: ApiError,
+    context: ApiUnauthorizedContext,
+  ) => void
 }
 
 export interface ApiRequestOptions {
@@ -121,14 +135,14 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
 
 export function createApiClient(options: ApiClientOptions) {
   const baseUrl = normalizeBaseUrl(options.baseUrl)
-  const fetchImpl = options.fetchImpl ?? fetch
 
   async function request<TResponse>(
     path: string,
     requestOptions: ApiRequestOptions = {},
   ): Promise<TResponse> {
     const headers: Record<string, string> = { ...requestOptions.headers }
-    const token = options.getAccessToken?.()
+    const token = options.getAccessToken?.() ?? null
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch
 
     if (token && !hasHeader(headers, 'Authorization')) {
       headers.Authorization = `Bearer ${token}`
@@ -171,7 +185,13 @@ export function createApiClient(options: ApiClientOptions) {
     }
 
     if (!response.ok) {
-      throw new ApiError(response.status, payload)
+      const error = new ApiError(response.status, payload)
+
+      if (response.status === 401) {
+        options.onUnauthorized?.(error, { token })
+      }
+
+      throw error
     }
 
     return payload as TResponse

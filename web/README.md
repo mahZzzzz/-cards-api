@@ -43,19 +43,32 @@ proxy (empty base URL); production builds default to
   edited by hand.
 - `src/api/client.ts` provides a typed transport foundation (`createApiClient`,
   typed operation response/request/query helpers, and `ApiError`). The client
-  is transport-only: bearer tokens are supplied by an injected
-  `getAccessToken` callback, and the client never reads/writes browser storage
-  or owns login, logout, redirect or 401 handling.
+  never reads or writes browser storage. Bearer tokens are supplied by an
+  injected `getAccessToken` callback, and a centralized `onUnauthorized` hook
+  fires only for 401 responses (403 stays an ordinary permission error).
+- `src/api/instance.ts` binds the shared Vue transport to the Pinia auth store:
+  tokens are read only from that store and 401s are routed through its central
+  handler.
+- `src/stores/auth.ts` is the single Vue auth/session owner. It restores and
+  persists the legacy per-tab `sessionStorage` entry `cardsBoardSession`
+  (never `localStorage`), exposes the verified user id/role/username,
+  hydrates legacy sessions without an `id` via `GET /auth/me`, and exposes the
+  legacy expired-session message after a 401.
+- `src/api/auth.ts` provides typed wrappers for `GET /auth/me`,
+  `POST /auth/login` and `POST /auth/logout`. Login/logout screens and forms
+  remain out of scope until B2.5b.
 
 ## Ownership boundaries for future migration batches
 
 - **Backend contract**: the FastAPI application owns routes, validation,
   roles, error contracts and OpenAPI output. This workspace only consumes the
   generated schema; it does not change backend behavior or CORS.
-- **Auth/session**: the existing vanilla frontend retains sole ownership of
-  authentication UI, token storage, session validation, `/auth/me` hydration,
-  logout and 401 routing until an explicit auth-migration batch. Do not create
-  a second session store or duplicate those redirects in Vue.
+- **Auth/session**: the existing vanilla frontend still owns authentication
+  UI, login/logout flows and its own session handling until cutover. Within
+  Vue, `src/stores/auth.ts` owns the session foundation (restoration, per-tab
+  storage compatibility, identity/role exposure, `/auth/me` hydration, token
+  injection and centralized 401 handling). Login/logout screens are deferred
+  to B2.5b; do not create another Vue session store.
 - **Existing frontend**: `frontend/index.html`, `app.js`, `ui-logic.js` and
   `style.css` stay functional and unchanged until a feature slice is explicitly
   cut over. Migration batches must not mount Vue into existing DOM elements or
@@ -64,10 +77,9 @@ proxy (empty base URL); production builds default to
   supporting styles they introduce under `web/src/`. Pinia stores may own Vue
   view state after a slice is migrated, but must not mirror authoritative
   server state or replace existing frontend logic before cutover.
-- **API client**: future endpoint wrappers should live under `web/src/api/`
-  and use the generated schema. Authentication state and authorization
-  decisions stay with the existing frontend/backend until the auth-migration
-  boundary is crossed.
+- **API client**: endpoint wrappers live under `web/src/api/` and use the
+  generated schema. Authorization decisions remain backend-owned; Vue stores
+  only reflect the verified identity/role from the auth session.
 - **Build/dev isolation**: `web/` keeps its own package manager files,
   lockfile, TypeScript config and Vite dev/preview servers. Browser acceptance
   tests are intentionally out of scope for B2.0 and will be added in a

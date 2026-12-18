@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { defineStore, type Pinia } from 'pinia'
 import { ApiError, type ApiClient } from '../api/client'
 import {
   createCard as postCard,
@@ -39,6 +39,7 @@ import {
   type CardEditFields,
   type UserRole,
 } from '../board/cardDetails'
+import { bindAuthSessionReset, useAuthStore } from './auth'
 
 export type BoardLoadState = 'idle' | 'loading' | 'ready' | 'error'
 export type CardDetailsLoadState = BoardLoadState
@@ -92,7 +93,7 @@ function sanitizeMutationError(error: unknown, fallback: string): string {
   return sanitizeBoardError(error.detail, fallback)
 }
 
-export const useCardsStore = defineStore('cards', {
+const useCardsStoreDefinition = defineStore('cards', {
   state: () => ({
     cards: [] as Card[],
     loadState: 'idle' as BoardLoadState,
@@ -140,14 +141,53 @@ export const useCardsStore = defineStore('cards', {
   },
   actions: {
     /**
-     * Identity is an injectable view dependency supplied by the host until the
-     * auth-migration batch. Invalid or missing ids clear the filter instead of
-     * pretending the full board is a filtered view.
+     * Drop all state owned by the previous session. The auth store calls this
+     * synchronously whenever logout, expiry or a user/token change happens.
+     */
+    resetSessionState(): void {
+      this.cards = []
+      this.loadState = 'idle'
+      this.errorMessage = ''
+      this.myCardsEnabled = false
+      this.currentUserId = null
+      this.currentRole = null
+      this.selectedCard = null
+      this.detailsOpen = false
+      this.editOpen = false
+      this.cardDetailsLoadState = 'idle'
+      this.cardDetailsError = ''
+      this.cardMutationState = 'idle'
+      this.cardMutationError = ''
+      this.mutationRequestId += 1
+      this.createOpen = false
+      this.createMutationState = 'idle'
+      this.createError = ''
+      this.createErrorField = null
+      this.createSuccessMessage = ''
+      this.createRequestId += 1
+      this.comments = []
+      this.commentsLoadState = 'idle'
+      this.commentsError = ''
+      this.commentMutationState = 'idle'
+      this.commentMutationError = ''
+      this.commentRequestId += 1
+      this.detailsRequestId += 1
+    },
+    /**
+     * Identity is injected by the CardsBoard host from the verified auth
+     * session (or an explicit prop in isolated tests). Invalid/missing ids and
+     * a different user clear the filter instead of keeping another person's
+     * My Cards view active.
      */
     setCurrentUserId(userId: unknown): void {
-      this.currentUserId = normalizeUserId(userId)
+      const next = normalizeUserId(userId)
+      const previous = this.currentUserId
+      this.currentUserId = next
 
-      if (this.currentUserId === null) {
+      if (
+        next === null ||
+        (previous !== null && previous !== next)
+      ) {
         this.myCardsEnabled = false
       }
     },
@@ -175,6 +215,8 @@ export const useCardsStore = defineStore('cards', {
      * and future composition; production calls use the shared transport.
      */
     async loadBoard(client: ApiClient = apiClient): Promise<void> {
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const plan = planCardsRequest(this.myCardsEnabled, this.currentUserId)
 
       if (plan === null) {
@@ -193,9 +235,18 @@ export const useCardsStore = defineStore('cards', {
             ? { assignee: effectivePlan.assigneeId }
             : undefined,
         )
+
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return
+        }
+
         this.cards = cards
         this.loadState = 'ready'
       } catch (error) {
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return
+        }
+
         this.cards = []
         this.loadState = 'error'
         this.errorMessage =
@@ -233,6 +284,8 @@ export const useCardsStore = defineStore('cards', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const fields: CardCreateFields =
         typeof input === 'object' && input !== null
           ? (input as CardCreateFields)
@@ -258,6 +311,10 @@ export const useCardsStore = defineStore('cards', {
       try {
         await postCard(client, plan.payload)
 
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return false
+        }
+
         if (this.createRequestId === requestId) {
           this.createOpen = false
           this.createError = ''
@@ -268,13 +325,20 @@ export const useCardsStore = defineStore('cards', {
         // Keep the active filter by reusing loadBoard's current plan.
         await this.loadBoard(client)
 
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return false
+        }
+
         if (this.createRequestId === requestId) {
           this.createMutationState = 'idle'
         }
 
         return true
       } catch (error) {
-        if (this.createRequestId === requestId) {
+        if (
+          authStore.sessionEpoch === sessionEpoch &&
+          this.createRequestId === requestId
+        ) {
           this.createMutationState = 'idle'
           this.createError = sanitizeMutationError(
             error,
@@ -296,6 +360,8 @@ export const useCardsStore = defineStore('cards', {
       card: Card,
       client: ApiClient = apiClient,
     ): Promise<void> {
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const cardId = card.id
       const requestId = this.detailsRequestId + 1
       this.detailsRequestId = requestId
@@ -315,7 +381,9 @@ export const useCardsStore = defineStore('cards', {
       this.commentMutationError = ''
 
       const isCurrentRequest = () =>
-        this.detailsRequestId === requestId && this.detailsOpen
+        this.detailsRequestId === requestId &&
+        this.detailsOpen &&
+        authStore.sessionEpoch === sessionEpoch
 
       const loadDetails = async () => {
         try {
@@ -401,6 +469,8 @@ export const useCardsStore = defineStore('cards', {
       fallback: string,
       client: ApiClient,
     ): Promise<boolean> {
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const requestId = this.mutationRequestId + 1
       this.mutationRequestId = requestId
       this.cardMutationState = 'saving'
@@ -408,6 +478,10 @@ export const useCardsStore = defineStore('cards', {
 
       try {
         const updated = await patchCard(client, cardId, update)
+
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return false
+        }
 
         this.cards = this.cards.map((card) =>
           card.id === updated.id ? updated : card,
@@ -429,9 +503,12 @@ export const useCardsStore = defineStore('cards', {
           this.cardMutationState = 'idle'
         }
 
-        return true
+        return authStore.sessionEpoch === sessionEpoch
       } catch (error) {
-        if (this.mutationRequestId === requestId) {
+        if (
+          authStore.sessionEpoch === sessionEpoch &&
+          this.mutationRequestId === requestId
+        ) {
           this.cardMutationState = 'idle'
           this.cardMutationError = sanitizeMutationError(error, fallback)
         }
@@ -642,6 +719,8 @@ export const useCardsStore = defineStore('cards', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const rawText =
         typeof input === 'object' && input !== null && 'text' in input
           ? (input as { text?: unknown }).text
@@ -665,7 +744,8 @@ export const useCardsStore = defineStore('cards', {
         this.detailsOpen &&
         this.selectedCard?.id === card.id &&
         this.detailsRequestId === detailsRequestId &&
-        this.commentRequestId === requestId
+        this.commentRequestId === requestId &&
+        authStore.sessionEpoch === sessionEpoch
 
       try {
         const created = await postComment(client, card.id, plan.payload)
@@ -693,9 +773,12 @@ export const useCardsStore = defineStore('cards', {
           this.commentMutationError = ''
         }
 
-        return true
+        return authStore.sessionEpoch === sessionEpoch
       } catch (error) {
-        if (this.commentRequestId === requestId) {
+        if (
+          authStore.sessionEpoch === sessionEpoch &&
+          this.commentRequestId === requestId
+        ) {
           this.commentMutationState = 'idle'
           this.commentMutationError = sanitizeMutationError(
             error,
@@ -737,6 +820,8 @@ export const useCardsStore = defineStore('cards', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const requestId = this.mutationRequestId + 1
       this.mutationRequestId = requestId
       this.cardMutationState = 'saving'
@@ -744,6 +829,10 @@ export const useCardsStore = defineStore('cards', {
 
       try {
         await removeCard(client, card.id)
+
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return false
+        }
 
         this.cards = this.cards.filter((item) => item.id !== card.id)
 
@@ -754,9 +843,12 @@ export const useCardsStore = defineStore('cards', {
         }
 
         await this.loadBoard(client)
-        return true
+        return authStore.sessionEpoch === sessionEpoch
       } catch (error) {
-        if (this.mutationRequestId === requestId) {
+        if (
+          authStore.sessionEpoch === sessionEpoch &&
+          this.mutationRequestId === requestId
+        ) {
           this.cardMutationState = 'idle'
           this.cardMutationError = sanitizeMutationError(
             error,
@@ -772,3 +864,9 @@ export const useCardsStore = defineStore('cards', {
     },
   },
 })
+
+export function useCardsStore(pinia?: Pinia) {
+  const store = useCardsStoreDefinition(pinia)
+  bindAuthSessionReset(store, pinia)
+  return store
+}

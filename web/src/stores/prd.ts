@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { defineStore, type Pinia } from 'pinia'
 import { ApiError, type ApiClient } from '../api/client'
 import { createCard as postCard } from '../api/cards'
 import { previewPrd } from '../api/prd'
@@ -14,6 +14,7 @@ import {
   type PrdDraft,
 } from '../prd/prdPreview'
 import { useCardsStore } from './cards'
+import { bindAuthSessionReset, useAuthStore } from './auth'
 
 export type PrdPreviewState = 'idle' | 'uploading' | 'ready' | 'error'
 export type PrdCreateState = 'idle' | 'saving'
@@ -33,7 +34,7 @@ function sanitizePrdError(error: unknown, fallback: string): string {
   return sanitizeBoardError(error.detail, fallback)
 }
 
-export const usePrdPreviewStore = defineStore('prdPreview', {
+const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
   state: () => ({
     previewState: 'idle' as PrdPreviewState,
     previewError: '',
@@ -63,6 +64,18 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
       ),
   },
   actions: {
+    resetSessionState(): void {
+      this.previewRequestId += 1
+      this.previewState = 'idle'
+      this.previewError = ''
+      this.previewMessage = ''
+      this.drafts = []
+      this.selectedDraftIds = []
+      this.ambiguities = []
+      this.createState = 'idle'
+      this.createError = ''
+      this.createMessage = ''
+    },
     reportMissingFile(): void {
       this.previewState = 'error'
       this.previewError = PRD_FILE_REQUIRED_MESSAGE
@@ -88,6 +101,8 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const requestId = this.previewRequestId + 1
       this.previewRequestId = requestId
       this.previewState = 'uploading'
@@ -102,7 +117,10 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
       try {
         const breakdown = await previewPrd(client, file, { use_ocr: useOcr })
 
-        if (this.previewRequestId !== requestId) {
+        if (
+          this.previewRequestId !== requestId ||
+          authStore.sessionEpoch !== sessionEpoch
+        ) {
           return false
         }
 
@@ -113,7 +131,10 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
         this.previewMessage = prdPreviewStatus(model.drafts.length)
         return true
       } catch (error) {
-        if (this.previewRequestId !== requestId) {
+        if (
+          this.previewRequestId !== requestId ||
+          authStore.sessionEpoch !== sessionEpoch
+        ) {
           return false
         }
 
@@ -167,6 +188,8 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       this.createState = 'saving'
       this.createError = ''
       this.createMessage = ''
@@ -175,8 +198,16 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
       let failedCount = 0
 
       for (const draft of selected) {
+        if (authStore.sessionEpoch !== sessionEpoch) {
+          return false
+        }
+
         try {
           await postCard(client, planPrdDraftCreate(draft))
+
+          if (authStore.sessionEpoch !== sessionEpoch) {
+            return false
+          }
 
           addedCount += 1
           this.drafts = this.drafts.filter((item) => item.id !== draft.id)
@@ -184,6 +215,10 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
             (id) => id !== draft.id,
           )
         } catch (error) {
+          if (authStore.sessionEpoch !== sessionEpoch) {
+            return false
+          }
+
           failedCount += 1
 
           if (error instanceof ApiError && error.status === 401) {
@@ -195,9 +230,19 @@ export const usePrdPreviewStore = defineStore('prdPreview', {
       // Reuse the cards store plan so My Cards stays active after creation.
       await useCardsStore().loadBoard(client)
 
+      if (authStore.sessionEpoch !== sessionEpoch) {
+        return false
+      }
+
       this.createState = 'idle'
       this.createMessage = prdCreateStatus(addedCount, failedCount)
       return addedCount > 0
     },
   },
 })
+
+export function usePrdPreviewStore(pinia?: Pinia) {
+  const store = usePrdPreviewStoreDefinition(pinia)
+  bindAuthSessionReset(store, pinia)
+  return store
+}

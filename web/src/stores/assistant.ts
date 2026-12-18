@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { defineStore, type Pinia } from 'pinia'
 import type { ApiClient } from '../api/client'
 import { chatWithAssistant } from '../api/assistant'
 import { apiClient } from '../api/instance'
@@ -16,6 +16,7 @@ import {
   type AssistantProposal,
 } from '../assistant/assistant'
 import { useCardsStore } from './cards'
+import { bindAuthSessionReset, useAuthStore } from './auth'
 
 export type AssistantRequestState = 'idle' | 'loading' | 'error'
 export type AssistantProposalState = 'idle' | 'confirming'
@@ -26,7 +27,7 @@ export interface AssistantMessage {
   readonly text: string
 }
 
-export const useAssistantStore = defineStore('assistant', {
+const useAssistantStoreDefinition = defineStore('assistant', {
   state: () => ({
     messages: [] as AssistantMessage[],
     requestState: 'idle' as AssistantRequestState,
@@ -47,6 +48,18 @@ export const useAssistantStore = defineStore('assistant', {
       state.proposalState === 'confirming',
   },
   actions: {
+    resetSessionState(): void {
+      this.requestId += 1
+      this.proposalVersion += 1
+      this.messages = []
+      this.requestState = 'idle'
+      this.errorMessage = ''
+      this.pendingProposal = null
+      this.proposalState = 'idle'
+      this.proposalError = ''
+      this.noticeMessage = ''
+      this.nextMessageId = 0
+    },
     appendBotMessage(text: string): void {
       this.messages = [
         ...this.messages,
@@ -75,6 +88,8 @@ export const useAssistantStore = defineStore('assistant', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const requestId = this.requestId + 1
       this.requestId = requestId
       this.requestState = 'loading'
@@ -94,7 +109,10 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         const response = await chatWithAssistant(client, { message: prompt })
 
-        if (this.requestId !== requestId) {
+        if (
+          this.requestId !== requestId ||
+          authStore.sessionEpoch !== sessionEpoch
+        ) {
           return false
         }
 
@@ -111,7 +129,10 @@ export const useAssistantStore = defineStore('assistant', {
         this.requestState = 'idle'
         return true
       } catch (error) {
-        if (this.requestId !== requestId) {
+        if (
+          this.requestId !== requestId ||
+          authStore.sessionEpoch !== sessionEpoch
+        ) {
           return false
         }
 
@@ -152,6 +173,8 @@ export const useAssistantStore = defineStore('assistant', {
         return false
       }
 
+      const authStore = useAuthStore()
+      const sessionEpoch = authStore.sessionEpoch
       const proposalVersion = this.proposalVersion
       const plan = planProposalConfirmation(proposal)
 
@@ -174,6 +197,7 @@ export const useAssistantStore = defineStore('assistant', {
         await executeProposalConfirmation(plan, client)
       } catch (error) {
         if (
+          authStore.sessionEpoch === sessionEpoch &&
           this.pendingProposal === proposal &&
           this.proposalVersion === proposalVersion
         ) {
@@ -188,6 +212,7 @@ export const useAssistantStore = defineStore('assistant', {
       }
 
       if (
+        authStore.sessionEpoch !== sessionEpoch ||
         this.pendingProposal !== proposal ||
         this.proposalVersion !== proposalVersion
       ) {
@@ -203,7 +228,10 @@ export const useAssistantStore = defineStore('assistant', {
 
       // Reuse the cards store's active All Cards / My Cards request plan.
       await useCardsStore().loadBoard(client)
-      return true
+      return (
+        authStore.sessionEpoch === sessionEpoch &&
+        this.pendingProposal === null
+      )
     },
     /**
      * Discard the pending proposal locally without sending any card request.
@@ -224,3 +252,9 @@ export const useAssistantStore = defineStore('assistant', {
     },
   },
 })
+
+export function useAssistantStore(pinia?: Pinia) {
+  const store = useAssistantStoreDefinition(pinia)
+  bindAuthSessionReset(store, pinia)
+  return store
+}

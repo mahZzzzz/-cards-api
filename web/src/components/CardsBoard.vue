@@ -5,6 +5,7 @@ import BoardColumn from './BoardColumn.vue'
 import CardCreateModal from './CardCreateModal.vue'
 import CardDetailsModal from './CardDetailsModal.vue'
 import { useCardsStore } from '../stores/cards'
+import { useAuthStore } from '../stores/auth'
 import type { Card } from '../board/board'
 import type { CardCreateFields } from '../board/cardCreate'
 import type {
@@ -13,22 +14,29 @@ import type {
   UserRole,
 } from '../board/cardDetails'
 
-const props = withDefaults(
-  defineProps<{
-    /**
-     * Injectable identity dependency until the auth-migration batch. The host
-     * supplies the verified positive integer user id; absent means unavailable.
-     */
-    currentUserId?: number | null
-    /** Injectable role dependency until the auth-migration batch. */
-    currentRole?: UserRole | null
-  }>(),
-  {
-    currentUserId: null,
-  },
-)
+const props = defineProps<{
+  /**
+   * Optional explicit identity override for isolated tests/hosts. In normal
+   * operation the verified id and role come from the Pinia auth session.
+   */
+  currentUserId?: number | null
+  currentRole?: UserRole | null
+}>()
 
 const cardsStore = useCardsStore()
+const authStore = useAuthStore()
+const { currentUserId: sessionUserId, currentRole: sessionRole } =
+  storeToRefs(authStore)
+
+const effectiveUserId = computed(() =>
+  props.currentUserId !== undefined
+    ? props.currentUserId
+    : sessionUserId.value,
+)
+
+const effectiveRole = computed(() =>
+  props.currentRole !== undefined ? props.currentRole : sessionRole.value,
+)
 const {
   groups,
   loadState,
@@ -36,7 +44,6 @@ const {
   myCardsEnabled,
   canUseMyCards,
   filterNotice,
-  currentRole,
   selectedCard,
   detailsOpen,
   editOpen,
@@ -67,7 +74,7 @@ watch(createOpen, (open, wasOpen) => {
 })
 
 watch(
-  () => props.currentUserId,
+  effectiveUserId,
   (userId) => {
     const wasFiltered = cardsStore.myCardsEnabled
     const previousUserId = cardsStore.currentUserId
@@ -85,13 +92,20 @@ watch(
 )
 
 watch(
-  () => props.currentRole,
+  effectiveRole,
   (role) => {
-    if (role !== undefined) {
-      cardsStore.setCurrentRole(role)
-    }
+    cardsStore.setCurrentRole(role)
   },
   { immediate: true },
+)
+
+watch(
+  () => authStore.sessionEpoch,
+  () => {
+    if (authStore.isAuthenticated) {
+      void cardsStore.loadBoard()
+    }
+  },
 )
 
 function openCreateCard() {
@@ -277,8 +291,8 @@ onMounted(() => {
       :comments-error="commentsError"
       :comment-mutation-state="commentMutationState"
       :comment-mutation-error="commentMutationError"
-      :viewer-id="props.currentUserId"
-      :viewer-role="currentRole"
+      :viewer-id="effectiveUserId"
+      :viewer-role="effectiveRole"
       @close="closeCardDetails"
       @start-edit="onStartEdit"
       @cancel-edit="onCancelEdit"

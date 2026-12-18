@@ -1,11 +1,50 @@
-import { createApiClient } from './client'
+import { createApiClient, type ApiClientOptions } from './client'
 import { apiBaseUrl } from '../config/api'
+import { useAuthStore } from '../stores/auth'
+
+function activeAuthStore() {
+  try {
+    return useAuthStore()
+  } catch {
+    // The shared client can be imported before a Pinia instance is active
+    // (for example in unit tests); requests then simply carry no token.
+    return null
+  }
+}
+
+export interface AppApiClientOptions {
+  baseUrl?: string
+  fetchImpl?: typeof fetch
+  getAccessToken?: ApiClientOptions['getAccessToken']
+  onUnauthorized?: ApiClientOptions['onUnauthorized']
+}
 
 /**
- * Shared typed transport for Vue feature slices.
- *
- * Authentication is not migrated in this batch, so no `getAccessToken` provider
- * is attached: the transport neither reads nor writes session storage. An
- * explicit auth-migration batch will inject the token provider here.
+ * Create a transport bound to the single Pinia auth store. Bearer tokens are
+ * read only from the store, and 401 responses are routed through its central
+ * handler while 403 responses stay ordinary permission errors.
  */
-export const apiClient = createApiClient({ baseUrl: apiBaseUrl })
+export function createAppApiClient(options: AppApiClientOptions = {}) {
+  const getAccessToken =
+    options.getAccessToken ??
+    (() => {
+      const authStore = activeAuthStore()
+      return authStore?.token ?? null
+    })
+
+  const onUnauthorized =
+    options.onUnauthorized ??
+    ((_error, context) => {
+      activeAuthStore()?.handleUnauthorized(context.token)
+    })
+
+  return createApiClient({
+    baseUrl: options.baseUrl ?? apiBaseUrl,
+    fetchImpl: options.fetchImpl,
+    getAccessToken,
+    onUnauthorized,
+  })
+}
+
+/** Shared typed transport for Vue feature slices. */
+export const apiClient = createAppApiClient()
