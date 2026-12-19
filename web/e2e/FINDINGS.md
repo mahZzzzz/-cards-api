@@ -8,7 +8,8 @@ B2.6b rather than fixed here.
 > **Status update:** B2.6b-1 fixed finding 1 (fresh-login role
 > synchronization) and its two `test.fail` browser tests now pass normally.
 > B2.6b-2 added a client-side ambiguity safeguard for finding 2 (see its
-> resolution below). Findings 3–5 remain open for later batches.
+> resolution below). B2.6b-3 fixed finding 3 (immediate local logout with safe
+> session invalidation). Findings 4–5 remain open for later batches.
 
 ## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
 
@@ -121,12 +122,34 @@ B2.6b rather than fixed here.
 
 **Acceptance tests**
 
-- `e2e/auth.spec.ts`: "delayed logout keeps the old session active until the
-  server responds"; `e2e/resilience.spec.ts`: "a failed logout still clears
-  local state when the server returns an error".
-- Likely B2.6b direction: clear local session/UI immediately (or with a bounded
-  timeout) and send the logout request best-effort, or disable the rest of the
-  shell while sign-out is in flight.
+- `e2e/auth.spec.ts`: "delayed logout clears the local session immediately and
+  preserves a newer login"; `e2e/resilience.spec.ts`: failed and dropped logout
+  tests plus the stale in-flight board response test.
+- **Resolution (B2.6b-3):** `authStore.signOut` now clears the in-memory session
+  and the legacy `cardsBoardSession` `sessionStorage` entry synchronously before
+  the optional network call, so the authenticated shell is replaced by the
+  login form immediately. The Log out button no longer waits in a disabled
+  "Logging out..." state.
+  - The old bearer token is captured before local clearing and passed
+    explicitly to the best-effort `POST /auth/logout`, so the request never
+    picks up a newer user's token from the shared auth store. A completed,
+    delayed, failed, dropped or 401 logout response never restores the old
+    session and never clears a newer session created while it was in flight;
+    the logout request also bypasses the centralized 401 expiry handler so no
+    stale expired-session banner appears.
+  - Clearing increments `sessionEpoch`, resetting Board/My Cards, Card Details
+    and comments, PRD preview/creation and Assistant state and invalidating
+    their in-flight responses. Any late response or error from the previous
+    session is ignored instead of repopulating the stores.
+  - Centralized 401/403 behavior for authenticated requests is unchanged.
+    Coverage: `scripts/auth-ui.test.mjs`, `scripts/auth-logic.test.mjs`,
+    `e2e/auth.spec.ts` and `e2e/resilience.spec.ts`.
+- **Remaining limitation:** local logout is guaranteed and immediate, but
+  server-side token invalidation remains best-effort. If the browser closes
+  before the request is sent, or the logout request fails/drops, the old token
+  may remain valid on the server until it expires; there is no server-side
+  callbacks/revocation list or cross-tab logout broadcast in this frontend
+  scope. The legacy vanilla frontend is unchanged.
 
 ## 4. Session-expiry banner is not focused on initial mount (low / accessibility)
 

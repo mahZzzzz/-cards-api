@@ -843,6 +843,281 @@ test('logout with no active session clears local state without a request', async
   assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
 })
 
+test('signOut clears local session and session-scoped state before the logout request settles', async () => {
+  const storage = memoryStorage()
+  const restoreStorage = installGlobalSessionStorage(storage)
+  try {
+    const auth = useFreshAuth()
+    auth.setSession(
+      { token: 'old-token', username: 'alice', role: 'member', id: 7 },
+      storage,
+    )
+    const cardsStore = useCardsStore()
+    const prdStore = usePrdPreviewStore()
+    const assistantStore = useAssistantStore()
+    cardsStore.$patch({
+      cards: [card(1, 'spec', 'Old card')],
+      loadState: 'ready',
+      myCardsEnabled: true,
+      currentUserId: 7,
+      currentRole: 'member',
+      detailsOpen: true,
+      selectedCard: card(1, 'spec', 'Old card'),
+    })
+    prdStore.$patch({
+      previewState: 'ready',
+      drafts: [{ id: 1, title: 'Old draft' }],
+      selectedDraftIds: [1],
+    })
+    assistantStore.$patch({
+      messages: [{ id: 0, sender: 'user', text: 'Old prompt' }],
+      pendingProposal: { action: 'create_card', title: 'Old proposal' },
+    })
+    const epochBefore = auth.sessionEpoch
+
+    const started = deferred()
+    const response = deferred()
+    const requests = []
+    const client = createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: (url, init) => {
+        requests.push({ url: String(url), init })
+        started.resolve()
+        return response.promise
+      },
+    })
+
+    const pending = auth.signOut(client, storage)
+    await started.promise
+
+    // Local sign-out is already complete while POST /auth/logout is pending.
+    assert.equal(auth.session, null)
+    assert.equal(auth.isAuthenticated, false)
+    assert.equal(auth.token, null)
+    assert.equal(auth.isSigningOut, false)
+    assert.equal(auth.sessionExpiredMessage, '')
+    assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+    assert.ok(auth.sessionEpoch > epochBefore)
+    assert.deepEqual(cardsStore.cards, [])
+    assert.equal(cardsStore.loadState, 'idle')
+    assert.equal(cardsStore.myCardsEnabled, false)
+    assert.equal(cardsStore.currentRole, null)
+    assert.equal(cardsStore.detailsOpen, false)
+    assert.equal(cardsStore.selectedCard, null)
+    assert.deepEqual(prdStore.drafts, [])
+    assert.deepEqual(prdStore.selectedDraftIds, [])
+    assert.equal(prdStore.previewState, 'idle')
+    assert.deepEqual(assistantStore.messages, [])
+    assert.equal(assistantStore.pendingProposal, null)
+
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, 'http://cards.test/auth/logout')
+    assert.equal(requests[0].init.method, 'POST')
+    assert.equal(requests[0].init.headers.Authorization, 'Bearer old-token')
+
+    response.resolve(new Response(null, { status: 204 }))
+    await pending
+    assert.equal(auth.session, null)
+    assert.equal(auth.isSigningOut, false)
+    assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+  } finally {
+    restoreStorage()
+  }
+})
+
+test('a hanging, failed or late logout cannot restore the old session or clear a newer one', async () => {
+  for (const outcome of ['resolve', 'reject']) {
+    const storage = memoryStorage()
+    const auth = useFreshAuth()
+    auth.setSession(
+      { token: 'old-token', username: 'alice', role: 'member', id: 7 },
+      storage,
+    )
+
+    const logoutResponse = deferred()
+    const requests = []
+    const client = createAppApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: (url, init) => {
+        requests.push({ url: String(url), init })
+        if (String(url).endsWith('/auth/logout')) {
+          return logoutResponse.promise
+        }
+        throw new Error(`unexpected ${url}`)
+      },
+    })
+
+    // The local session is gone before the hanging request is settled.
+    const pending = auth.signOut(client, storage)
+    assert.equal(auth.session, null)
+    assert.equal(auth.isAuthenticated, false)
+    assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].init.method, 'POST')
+    assert.equal(requests[0].url, 'http://cards.test/auth/logout')
+    assert.equal(requests[0].init.headers.Authorization, 'Bearer old-token')
+
+    // A new user session appears while the old logout request is still pending.
+    auth.setSession(
+      { token: 'new-token', username: 'bob', role: 'admin', id: 8 },
+      storage,
+    )
+    assert.equal(auth.token, 'new-token')
+
+    if (outcome === 'resolve') {
+      logoutResponse.resolve(new Response(null, { status: 204 }))
+    } else {
+      logoutResponse.reject(new TypeError('socket hung up'))
+    }
+    await pending
+
+    assert.equal(auth.token, 'new-token')
+    assert.equal(auth.currentUserId, 8)
+    assert.equal(auth.currentRole, 'admin')
+    assert.equal(auth.sessionExpiredMessage, '')
+    assert.deepEqual(
+      JSON.parse(storage.getItem(sessionLogic.SESSION_STORAGE_KEY)),
+      { token: 'new-token', username: 'bob', role: 'admin', id: 8 },
+    )
+    // Only the captured old token was sent; the newer token was never used.
+    assert.equal(requests.length, 1)
+    assert.equal(
+      requests[0].init.headers.Authorization,
+      'Bearer old-token',
+    )
+  }
+})
+
+test('in-flight responses from the previous session are ignored after immediate logout', async () => {
+  const storage = memoryStorage()
+  const auth = useFreshAuth()
+  auth.setSession(
+    { token: 'old-token', username: 'alice', role: 'member', id: 7 },
+    storage,
+  )
+  const cardsStore = useCardsStore()
+  const prdStore = usePrdPreviewStore()
+  const assistantStore = useAssistantStore()
+
+  const boardStarted = deferred()
+  const boardResponse = deferred()
+  const boardClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: () => {
+      boardStarted.resolve()
+      return boardResponse.promise
+    },
+  })
+  const pendingBoard = cardsStore.loadBoard(boardClient)
+  await boardStarted.promise
+
+  const cardDetailsResponse = deferred()
+  const commentsResponse = deferred()
+  const detailsStarted = deferred()
+  let detailRequests = 0
+  const detailsClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: (url) => {
+      detailRequests += 1
+      if (detailRequests === 2) {
+        detailsStarted.resolve()
+      }
+      return String(url).endsWith('/comments')
+        ? commentsResponse.promise
+        : cardDetailsResponse.promise
+    },
+  })
+  const pendingDetails = cardsStore.openCardDetails(
+    card(1, 'spec', 'Old card'),
+    detailsClient,
+  )
+  await detailsStarted.promise
+
+  const prdStarted = deferred()
+  const prdResponse = deferred()
+  const prdClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: () => {
+      prdStarted.resolve()
+      return prdResponse.promise
+    },
+  })
+  const pendingPrd = prdStore.loadPreview(
+    new File(['%PDF-1.4'], 'spec.pdf', { type: 'application/pdf' }),
+    false,
+    prdClient,
+  )
+  await prdStarted.promise
+
+  const assistantStarted = deferred()
+  const assistantResponse = deferred()
+  const assistantClient = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: () => {
+      assistantStarted.resolve()
+      return assistantResponse.promise
+    },
+  })
+  const pendingAssistant = assistantStore.submitPrompt(
+    'old question',
+    assistantClient,
+  )
+  await assistantStarted.promise
+
+  const pendingLogout = auth.signOut(
+    createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: async () => new Response(null, { status: 204 }),
+    }),
+    storage,
+  )
+
+  assert.equal(auth.session, null)
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+  await pendingLogout
+
+  boardResponse.resolve(jsonResponse([card(2, 'spec', 'Late card')]))
+  cardDetailsResponse.resolve(jsonResponse(card(2, 'spec', 'Late details')))
+  commentsResponse.resolve(
+    jsonResponse([{ id: 1, card_id: 2, author: 'alice', text: 'Late comment' }]),
+  )
+  prdResponse.resolve(
+    jsonResponse({
+      cards: [{ title: 'Late draft' }],
+      ambiguities: ['Late ambiguity'],
+    }),
+  )
+  assistantResponse.resolve(
+    jsonResponse({
+      reply: 'Late reply',
+      proposal: { action: 'create_card', title: 'Late proposal' },
+    }),
+  )
+
+  await Promise.all([
+    pendingBoard,
+    pendingDetails,
+    pendingPrd,
+    pendingAssistant,
+  ])
+
+  assert.deepEqual(cardsStore.cards, [])
+  assert.equal(cardsStore.loadState, 'idle')
+  assert.equal(cardsStore.errorMessage, '')
+  assert.equal(cardsStore.detailsOpen, false)
+  assert.equal(cardsStore.selectedCard, null)
+  assert.deepEqual(cardsStore.comments, [])
+  assert.equal(cardsStore.cardDetailsLoadState, 'idle')
+  assert.deepEqual(prdStore.drafts, [])
+  assert.deepEqual(prdStore.ambiguities, [])
+  assert.equal(prdStore.previewState, 'idle')
+  assert.deepEqual(assistantStore.messages, [])
+  assert.equal(assistantStore.pendingProposal, null)
+  assert.equal(assistantStore.requestState, 'idle')
+  assert.equal(auth.session, null)
+  assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+})
+
 test('switching users through login resets board, PRD and assistant state', async () => {
   const storage = memoryStorage()
   const auth = useFreshAuth()

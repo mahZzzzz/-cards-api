@@ -285,4 +285,79 @@ test('a failed logout still clears local state when the server returns an error'
     await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
   ).toBeNull()
   await expect(page.locator('#login-error')).toHaveCount(0)
+  await waitForMockRequest(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/auth/logout' &&
+      request.status === 500,
+  )
+})
+
+test('a dropped logout request still clears local state immediately', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+  await configureMock({
+    dropNext: [{ method: 'POST', path: '/auth/logout' }],
+  })
+
+  await page.locator('#logout-btn').click()
+  await expect(page.locator('#login-form')).toBeVisible()
+  await expect(page.getByTestId('session-identity')).toHaveCount(0)
+  await expect(page.locator('[data-card-id="1"]')).toHaveCount(0)
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
+  ).toBeNull()
+  await expect(page.locator('#login-error')).toHaveCount(0)
+  await waitForMockRequest(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/auth/logout' &&
+      request.status === 'dropped',
+  )
+})
+
+test('an in-flight board response from the previous session is ignored after logout', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+  await configureMock({
+    delay: [{ method: 'GET', path: '/cards' }],
+  })
+
+  await page.getByLabel('My Cards').check()
+  const held = await waitForMockRequest(
+    (request) =>
+      request.method === 'GET' &&
+      request.path === '/cards' &&
+      request.status === 'held',
+  )
+
+  await page.locator('#logout-btn').click()
+  await expect(page.locator('#login-form')).toBeVisible()
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
+  ).toBeNull()
+
+  const lateResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/cards') &&
+      response.request().method() === 'GET',
+  )
+  await releaseHold('GET', '/cards')
+  await waitForMockRequest(
+    (request) =>
+      request.id === held.id &&
+      (request.status === 200 || request.status === 401),
+  )
+  await lateResponse
+
+  // The stale response must not restore board data, a session or a banner.
+  await expect(page.locator('#login-form')).toBeVisible()
+  await expect(page.locator('#login-error')).toHaveCount(0)
+  await expect(page.getByTestId('session-identity')).toHaveCount(0)
+  await expect(page.locator('[data-card-id="1"]')).toHaveCount(0)
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
+  ).toBeNull()
 })

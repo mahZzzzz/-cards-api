@@ -40,9 +40,19 @@ export function login(
   })
 }
 
-/** POST /auth/logout using the generated OpenAPI contract. */
-export function logout(client: ApiClient): Promise<LogoutResponse> {
+/**
+ * POST /auth/logout using the generated OpenAPI contract. An explicit token
+ * lets the auth store send the captured old bearer token after local state
+ * (and the shared token provider) has already been cleared, without touching a
+ * newer session. A logout 401 never drives the centralized expiry handler.
+ */
+export function logout(
+  client: ApiClient,
+  token?: string | null,
+): Promise<LogoutResponse> {
   return client.request<LogoutResponse>('/auth/logout', {
     method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    suppressUnauthorizedHandler: true,
   })
 }

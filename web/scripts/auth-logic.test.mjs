@@ -200,7 +200,7 @@ test('typed auth wrappers target the generated auth contracts', async () => {
     role: 'member',
   })
   await login(client, { username: 'alice', password: 'secret' })
-  await logout(client)
+  await logout(client, 'captured-logout-token')
 
   assert.deepEqual(
     requests.map((request) => [
@@ -217,6 +217,40 @@ test('typed auth wrappers target the generated auth contracts', async () => {
     username: 'alice',
     password: 'secret',
   })
+  assert.equal(
+    requests[2].init.headers.Authorization,
+    'Bearer captured-logout-token',
+  )
+})
+
+test('logout sends the captured bearer token without firing the 401 expiry handler', async () => {
+  let unauthorizedCalls = 0
+  const requests = []
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    getAccessToken: () => 'newer-session-token',
+    onUnauthorized: () => {
+      unauthorizedCalls += 1
+    },
+    fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), init })
+      return jsonResponse({ detail: 'Invalid or expired token' }, 401)
+    },
+  })
+
+  await assert.rejects(() => logout(client, 'old-session-token'), (error) => {
+    assert.equal(error.status, 401)
+    return true
+  })
+
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].init.method, 'POST')
+  assert.equal(requests[0].url, 'http://cards.test/auth/logout')
+  assert.equal(
+    requests[0].init.headers.Authorization,
+    'Bearer old-session-token',
+  )
+  assert.equal(unauthorizedCalls, 0)
 })
 
 test('login helpers preserve legacy messages and reject malformed responses', () => {

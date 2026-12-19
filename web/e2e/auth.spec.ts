@@ -181,7 +181,7 @@ test('logout clears session-scoped state and allows a different user to sign in'
   expect(boardRequests.at(-1)?.token).toBe(TOKENS.admin)
 })
 
-test('delayed logout keeps the old session active until the server responds', async ({
+test('delayed logout clears the local session immediately and preserves a newer login', async ({
   page,
 }) => {
   await configureMock({
@@ -190,38 +190,57 @@ test('delayed logout keeps the old session active until the server responds', as
   await signIn(page, USERS.member)
 
   await page.locator('#logout-btn').click()
-  await waitForMockRequest(
+  const heldLogout = await waitForMockRequest(
     (request) =>
       request.method === 'POST' &&
       request.path === '/auth/logout' &&
       request.status === 'held',
   )
 
-  // Current behavior: local sign-out waits for the best-effort backend call.
-  const logoutButton = page.locator('#logout-btn')
-  await expect(logoutButton).toBeDisabled()
-  await expect(logoutButton).toHaveText('Logging out...')
+  // Local sign-out completes immediately, before the server responds.
+  await expect(page.locator('#login-form')).toBeVisible()
+  await expect(page.getByTestId('session-identity')).toHaveCount(0)
+  await expect(page.locator('#prd-upload-section')).toHaveCount(0)
+  await expect(page.locator('#assistant-input')).toHaveCount(0)
+  await expect(page.locator('[data-card-id="1"]')).toHaveCount(0)
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
+  ).toBeNull()
+
+  // Another user can sign in while the old logout request is still held.
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password').fill('admin-pass')
+  await page.locator('#login-submit-btn').click()
   await expect(page.getByTestId('session-identity')).toHaveText(
-    'Signed in as member (member)',
+    'Signed in as admin (admin)',
   )
-  await expect(page.locator('#prd-upload-section')).toBeVisible()
-  await expect(page.locator('#assistant-input')).toBeEnabled()
   await expect(page.locator('[data-card-id="1"]')).toBeVisible()
+
+  await releaseHold('POST', '/auth/logout')
+  await waitForMockRequest(
+    (request) =>
+      request.id === heldLogout.id && request.status === 204,
+  )
+
+  // The late logout response neither uses nor clears the newer admin session.
+  await expect(page.getByTestId('session-identity')).toHaveText(
+    'Signed in as admin (admin)',
+  )
+  await expect(page.locator('#login-form')).toHaveCount(0)
   expect(
     JSON.parse(
       (await page.evaluate(() =>
         sessionStorage.getItem('cardsBoardSession'),
       )) || '{}',
     ),
-  ).toMatchObject({ username: 'member', role: 'member' })
-
-  await releaseHold('POST', '/auth/logout')
-
-  await expect(page.locator('#login-form')).toBeVisible()
-  await expect(page.getByTestId('session-identity')).toHaveCount(0)
-  expect(
-    await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
-  ).toBeNull()
+  ).toMatchObject({ username: 'admin', role: 'admin' })
+  const state = await getMockState()
+  const logouts = state.requests.filter(
+    (request) =>
+      request.method === 'POST' && request.path === '/auth/logout',
+  )
+  expect(logouts).toHaveLength(1)
+  expect(logouts[0].token).toBe(TOKENS.member)
 })
 
 test('session expiry on a 401 returns to login with the expired-session message and clears stored state', async ({

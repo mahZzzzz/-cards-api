@@ -168,9 +168,11 @@ export const useAuthStore = defineStore('auth', {
       }
     },
     /**
-     * Best-effort POST /auth/logout followed by an unconditional local clear.
-     * A late 401 from this request cannot leave the expired banner behind, and
-     * a newer session created while the request is in flight is preserved.
+     * Immediately invalidate the local session and its stored entry, then send
+     * a best-effort POST /auth/logout with the captured old bearer token. Local
+     * sign-out never waits for the server: a delayed, hanging, failed or late
+     * logout response can neither keep the old UI authenticated nor clear a
+     * newer session created while the request was in flight.
      */
     async signOut(
       client: ApiClient,
@@ -181,21 +183,18 @@ export const useAuthStore = defineStore('auth', {
       this.loginRequestId += 1
       this.loginState = 'idle'
       this.loginError = ''
-      this.logoutState = 'signing-out'
+      this.logoutState = 'idle'
+
+      this.clearSession(storage)
+
+      if (!token) {
+        return
+      }
 
       try {
-        if (token) {
-          await requestLogout(client)
-        }
+        await requestLogout(client, token)
       } catch {
-        // Local sign-out must succeed even when the server is unreachable.
-      } finally {
-        this.logoutState = 'idle'
-
-        const current = this.session
-        if (current === null || current.token === token) {
-          this.clearSession(storage)
-        }
+        // Local sign-out already succeeded; server invalidation is best-effort.
       }
     },
     setSession(
