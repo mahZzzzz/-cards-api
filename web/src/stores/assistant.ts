@@ -1,11 +1,13 @@
 import { defineStore, type Pinia } from 'pinia'
-import type { ApiClient } from '../api/client'
+import { isAmbiguousTransportFailure, type ApiClient } from '../api/client'
 import { chatWithAssistant } from '../api/assistant'
 import { apiClient } from '../api/instance'
 import {
+  ASSISTANT_CANCELLED_AMBIGUOUS_MESSAGE,
   ASSISTANT_CANCELLED_MESSAGE,
   ASSISTANT_CONFIRMED_MESSAGE,
   ASSISTANT_CONFIRMED_STATUS_MESSAGE,
+  ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE,
   ASSISTANT_CONFIRM_ERROR_MESSAGE,
   ASSISTANT_ERROR_MESSAGE,
   executeProposalConfirmation,
@@ -35,6 +37,8 @@ const useAssistantStoreDefinition = defineStore('assistant', {
     pendingProposal: null as AssistantProposal | null,
     proposalState: 'idle' as AssistantProposalState,
     proposalError: '',
+    proposalAmbiguous: false,
+    proposalAmbiguityAcknowledged: false,
     noticeMessage: '',
     proposalVersion: 0,
     nextMessageId: 0,
@@ -57,8 +61,15 @@ const useAssistantStoreDefinition = defineStore('assistant', {
       this.pendingProposal = null
       this.proposalState = 'idle'
       this.proposalError = ''
+      this.proposalAmbiguous = false
+      this.proposalAmbiguityAcknowledged = false
       this.noticeMessage = ''
       this.nextMessageId = 0
+    },
+    acknowledgeProposalAmbiguity(acknowledged = true): void {
+      if (this.proposalAmbiguous) {
+        this.proposalAmbiguityAcknowledged = acknowledged
+      }
     },
     appendBotMessage(text: string): void {
       this.messages = [
@@ -98,6 +109,8 @@ const useAssistantStoreDefinition = defineStore('assistant', {
       this.pendingProposal = null
       this.proposalState = 'idle'
       this.proposalError = ''
+      this.proposalAmbiguous = false
+      this.proposalAmbiguityAcknowledged = false
       this.noticeMessage = ''
 
       this.messages = [
@@ -150,6 +163,8 @@ const useAssistantStoreDefinition = defineStore('assistant', {
         this.pendingProposal = null
         this.proposalState = 'idle'
         this.proposalError = ''
+        this.proposalAmbiguous = false
+        this.proposalAmbiguityAcknowledged = false
         this.noticeMessage = ''
         this.requestState = 'error'
         return false
@@ -173,6 +188,13 @@ const useAssistantStoreDefinition = defineStore('assistant', {
         return false
       }
 
+      if (
+        this.proposalAmbiguous &&
+        !this.proposalAmbiguityAcknowledged
+      ) {
+        return false
+      }
+
       const authStore = useAuthStore()
       const sessionEpoch = authStore.sessionEpoch
       const proposalVersion = this.proposalVersion
@@ -191,6 +213,8 @@ const useAssistantStoreDefinition = defineStore('assistant', {
 
       this.proposalState = 'confirming'
       this.proposalError = ''
+      this.proposalAmbiguous = false
+      this.proposalAmbiguityAcknowledged = false
       this.noticeMessage = ''
 
       try {
@@ -202,10 +226,18 @@ const useAssistantStoreDefinition = defineStore('assistant', {
           this.proposalVersion === proposalVersion
         ) {
           this.proposalState = 'idle'
-          this.proposalError = sanitizeAssistantError(
-            error,
-            ASSISTANT_CONFIRM_ERROR_MESSAGE,
-          )
+          if (isAmbiguousTransportFailure(error)) {
+            this.proposalAmbiguous = true
+            this.proposalAmbiguityAcknowledged = false
+            this.proposalError = ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE
+          } else {
+            this.proposalAmbiguous = false
+            this.proposalAmbiguityAcknowledged = false
+            this.proposalError = sanitizeAssistantError(
+              error,
+              ASSISTANT_CONFIRM_ERROR_MESSAGE,
+            )
+          }
         }
 
         return false
@@ -223,6 +255,8 @@ const useAssistantStoreDefinition = defineStore('assistant', {
       this.pendingProposal = null
       this.proposalState = 'idle'
       this.proposalError = ''
+      this.proposalAmbiguous = false
+      this.proposalAmbiguityAcknowledged = false
       this.noticeMessage = ASSISTANT_CONFIRMED_STATUS_MESSAGE
       this.appendBotMessage(ASSISTANT_CONFIRMED_MESSAGE)
 
@@ -242,12 +276,19 @@ const useAssistantStoreDefinition = defineStore('assistant', {
         return false
       }
 
+      const wasAmbiguous = this.proposalAmbiguous
+
       this.proposalVersion += 1
       this.pendingProposal = null
       this.proposalState = 'idle'
       this.proposalError = ''
-      this.noticeMessage = ASSISTANT_CANCELLED_MESSAGE
-      this.appendBotMessage(ASSISTANT_CANCELLED_MESSAGE)
+      this.proposalAmbiguous = false
+      this.proposalAmbiguityAcknowledged = false
+      const message = wasAmbiguous
+        ? ASSISTANT_CANCELLED_AMBIGUOUS_MESSAGE
+        : ASSISTANT_CANCELLED_MESSAGE
+      this.noticeMessage = message
+      this.appendBotMessage(message)
       return true
     },
   },

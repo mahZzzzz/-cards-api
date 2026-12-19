@@ -7,7 +7,8 @@ B2.6b rather than fixed here.
 
 > **Status update:** B2.6b-1 fixed finding 1 (fresh-login role
 > synchronization) and its two `test.fail` browser tests now pass normally.
-> Findings 2–5 remain open for later batches.
+> B2.6b-2 added a client-side ambiguity safeguard for finding 2 (see its
+> resolution below). Findings 3–5 remain open for later batches.
 
 ## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
 
@@ -74,11 +75,37 @@ B2.6b rather than fixed here.
 
 **Acceptance tests**
 
-- `e2e/resilience.spec.ts`: lost-response duplicate tests for Create Card,
-  comments and Assistant confirmation, plus the delayed in-flight guard test.
-- Likely B2.6b direction: client idempotency keys or a safer retry/refresh
-  strategy; at minimum surface the ambiguity that the mutation may have
-  succeeded.
+- `e2e/resilience.spec.ts`: lost-response tests for Create Card, comments,
+  Assistant confirmation and PRD card creation, plus the delayed in-flight
+  guard test.
+- **Resolution (B2.6b-2, client-side safeguard):** non-`ApiError` transport
+  failures and proxy/gateway timeout responses (408/502/503/504, such as the
+  Vite dev proxy's 502 when the mock socket drops) are treated as ambiguous,
+  while definitive HTTP responses (`ApiError` such as 403/404/409/422/500)
+  keep sanitized rejection messages and existing recovery behavior. On an
+  ambiguous manual Create Card, Add Comment, Assistant Confirm or PRD
+  selected-card POST, the UI now shows a static warning that the operation may
+  already have succeeded and instructs the user to verify the board/comments
+  before trying again.
+  - The same operation cannot be immediately resubmitted until the user
+    explicitly checks an acknowledgement checkbox (which can also be
+    unchecked); there is no automatic retry.
+  - Assistant confirmation keeps the pending proposal rather than silently
+    reapplying it. Cancelling an ambiguous proposal discards it locally and
+    notes that the change may already have been applied.
+  - A PRD transport failure stops the sequential `POST /cards` loop
+    immediately, keeps the ambiguous and remaining drafts selected, and
+    blocks the batch retry until acknowledged. Definitive 422/401 behavior
+    and partial-failure summaries are unchanged.
+  - Regression coverage: `scripts/board-ui.test.mjs`,
+    `scripts/assistant-ui.test.mjs`, `scripts/prd-ui.test.mjs`,
+    `scripts/prd-logic.test.mjs` and `e2e/resilience.spec.ts`.
+- **Remaining limitation:** this does not provide exactly-once execution and
+  adds no backend idempotency keys or API endpoints. After the user explicitly
+  acknowledges the uncertainty and retries, a request that already succeeded
+  server-side can still create a duplicate. Existing PATCH/DELETE mutation
+  flows keep their previous definitive-error handling; they are not covered by
+  this ambiguity acknowledgement gate.
 
 ## 3. Delayed logout keeps the previous session active (medium)
 

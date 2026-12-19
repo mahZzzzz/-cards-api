@@ -28,6 +28,10 @@ export const ASSISTANT_CANCELLED_MESSAGE =
   'Proposal cancelled. No changes were made.'
 export const ASSISTANT_CONFIRM_ERROR_MESSAGE =
   'Could not apply the change.'
+export const ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE =
+  'The connection was lost after the request was sent. The change may already have been applied. Check the board and comments before trying again.'
+export const ASSISTANT_CANCELLED_AMBIGUOUS_MESSAGE =
+  'Proposal discarded. The change may already have been applied; check the board and comments before continuing.'
 export const ASSISTANT_UNSUPPORTED_PROPOSAL_MESSAGE =
   'This proposal cannot be applied.'
 

@@ -55,12 +55,16 @@ const {
   createMutationState,
   createError,
   createErrorField,
+  createAmbiguous,
+  createAmbiguityAcknowledged,
   createSuccessMessage,
   comments,
   commentsLoadState,
   commentsError,
   commentMutationState,
   commentMutationError,
+  commentAmbiguous,
+  commentAmbiguityAcknowledged,
 } = storeToRefs(cardsStore)
 
 const myCardsDescriptionId = 'my-cards-status'
@@ -122,6 +126,14 @@ function closeCreateCard() {
 
 function onCreateCard(fields: CardCreateFields) {
   void cardsStore.createCard(fields)
+}
+
+function onAcknowledgeCreateAmbiguity(acknowledged: boolean) {
+  cardsStore.acknowledgeCreateAmbiguity(acknowledged)
+}
+
+function onAcknowledgeCommentAmbiguity(acknowledged: boolean) {
+  cardsStore.acknowledgeCommentAmbiguity(acknowledged)
 }
 
 function onMyCardsChange(event: Event) {
@@ -279,8 +291,11 @@ onMounted(() => {
       :mutation-state="createMutationState"
       :mutation-error="createError"
       :error-field="createErrorField"
+      :mutation-ambiguous="createAmbiguous"
+      :ambiguity-acknowledged="createAmbiguityAcknowledged"
       @close="closeCreateCard"
       @submit="onCreateCard"
+      @acknowledge-ambiguity="onAcknowledgeCreateAmbiguity"
     />
     <CardDetailsModal
       v-if="detailsOpen"
@@ -295,6 +310,8 @@ onMounted(() => {
       :comments-error="commentsError"
       :comment-mutation-state="commentMutationState"
       :comment-mutation-error="commentMutationError"
+      :comment-mutation-ambiguous="commentAmbiguous"
+      :comment-ambiguity-acknowledged="commentAmbiguityAcknowledged"
       :viewer-id="effectiveUserId"
       :viewer-role="effectiveRole"
       @close="closeCardDetails"
@@ -306,6 +323,7 @@ onMounted(() => {
       @assign-to-me="onAssignToMe"
       @remove-assignment="onRemoveAssignment"
       @add-comment="onAddComment"
+      @acknowledge-comment-ambiguity="onAcknowledgeCommentAmbiguity"
       @delete="onDeleteCard"
     />
   </section>

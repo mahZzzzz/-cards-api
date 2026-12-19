@@ -14,7 +14,7 @@ test.beforeEach(async () => {
   await resetMock()
 })
 
-test('a lost response after Create Card succeeds can lead to a duplicate on retry', async ({
+test('a lost response after Create Card warns and blocks retry until acknowledged', async ({
   page,
 }) => {
   await signIn(page, USERS.member)
@@ -25,21 +25,31 @@ test('a lost response after Create Card succeeds can lead to a duplicate on retr
   await page.locator('.board-create-button').click()
   const dialog = page.getByRole('dialog', { name: 'Create New Card' })
   await dialog.locator('#create-card-title').fill('کارت تکراری')
-  await dialog.getByRole('button', { name: 'Create Card' }).click()
+  const createButton = dialog.getByRole('button', { name: 'Create Card' })
+  await createButton.click()
 
   await expect(dialog.locator('#create-card-error')).toHaveText(
-    'Could not create the card.',
+    'The connection was lost after the request was sent. ' +
+      'The card may already have been created. ' +
+      'Check the board before trying again.',
   )
   await expect(dialog).toBeVisible()
+  await expect(createButton).toBeDisabled()
 
   let state = await getMockState()
   expect(
     state.cards.filter((card) => card.title === 'کارت تکراری'),
   ).toHaveLength(1)
   expect(state.requests.at(-1)?.status).toBe('dropped')
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
 
-  // Retry after the lost response creates a second card.
-  await dialog.getByRole('button', { name: 'Create Card' }).click()
+  await dialog.locator('#create-card-ambiguous-ack').check()
+  await expect(createButton).toBeEnabled()
+  await createButton.click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('Card created.')).toBeVisible()
 
@@ -54,7 +64,7 @@ test('a lost response after Create Card succeeds can lead to a duplicate on retr
   ).toHaveLength(2)
 })
 
-test('a lost response after a comment succeeds can lead to a duplicate on retry', async ({
+test('a lost response after a comment warns and blocks retry until acknowledged', async ({
   page,
 }) => {
   await signIn(page, USERS.member)
@@ -64,26 +74,44 @@ test('a lost response after a comment succeeds can lead to a duplicate on retry'
   })
 
   await dialog.locator('#comment-text').fill('نظر تکراری')
-  await dialog.getByRole('button', { name: 'Add Comment' }).click()
+  const addButton = dialog.getByRole('button', { name: 'Add Comment' })
+  await addButton.click()
   await expect(dialog.getByRole('alert')).toHaveText(
-    'Could not add the comment.',
+    'The connection was lost after the request was sent. ' +
+      'The comment may already have been added. ' +
+      'Check the comments before trying again.',
   )
+  await expect(addButton).toBeDisabled()
 
   let state = await getMockState()
   expect(
     state.comments.filter((comment) => comment.text === 'نظر تکراری'),
   ).toHaveLength(1)
+  expect(
+    state.requests.filter(
+      (request) =>
+        request.method === 'POST' && request.path === '/cards/1/comments',
+    ),
+  ).toHaveLength(1)
 
-  await dialog.getByRole('button', { name: 'Add Comment' }).click()
+  await dialog.locator('#comment-ambiguous-ack').check()
+  await expect(addButton).toBeEnabled()
+  await addButton.click()
   await expect(dialog.locator('.comment-item')).toHaveCount(3)
 
   state = await getMockState()
   expect(
     state.comments.filter((comment) => comment.text === 'نظر تکراری'),
   ).toHaveLength(2)
+  expect(
+    state.requests.filter(
+      (request) =>
+        request.method === 'POST' && request.path === '/cards/1/comments',
+    ),
+  ).toHaveLength(2)
 })
 
-test('a lost response after assistant confirmation keeps the proposal and retry duplicates', async ({
+test('a lost response after assistant confirmation warns and blocks retry until acknowledged', async ({
   page,
 }) => {
   await signIn(page, USERS.member)
@@ -94,22 +122,107 @@ test('a lost response after assistant confirmation keeps the proposal and retry 
     dropNext: [{ method: 'POST', path: '/cards' }],
   })
 
-  await page.locator('#assistant-confirm-btn').click()
+  const confirmButton = page.locator('#assistant-confirm-btn')
+  await confirmButton.click()
   await expect(page.locator('#assistant-status')).toHaveText(
-    'Could not apply the change.',
+    'The connection was lost after the request was sent. ' +
+      'The change may already have been applied. ' +
+      'Check the board and comments before trying again.',
   )
   await expect(page.locator('.assistant-proposal')).toBeVisible()
+  await expect(confirmButton).toBeDisabled()
 
   let state = await getMockState()
   expect(
     state.cards.filter((card) => card.title === 'کارت دستیار'),
   ).toHaveLength(1)
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
 
-  await page.locator('#assistant-confirm-btn').click()
+  await page.locator('#assistant-ambiguous-ack').check()
+  await expect(confirmButton).toBeEnabled()
+  await confirmButton.click()
   await expect(page.locator('#assistant-status')).toHaveText('Change saved.')
   state = await getMockState()
   expect(
     state.cards.filter((card) => card.title === 'کارت دستیار'),
+  ).toHaveLength(2)
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/cards',
+    ),
+  ).toHaveLength(2)
+})
+
+test('a lost response during PRD card creation warns, stops posting and blocks retry until acknowledged', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+  await configureMock({
+    dropNext: [{ method: 'POST', path: '/cards' }],
+  })
+
+  await page.locator('#prd-file').setInputFiles({
+    name: 'spec.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4 test'),
+  })
+  await page.locator('#prd-generate-btn').click()
+  await expect(page.locator('.prd-draft-card')).toHaveCount(2)
+
+  await page.locator('#prd-select-all-btn').click()
+  const addButton = page.locator('#prd-add-selected-btn')
+  page.once('dialog', async (confirmDialog) => {
+    expect(confirmDialog.message()).toBe('Add 2 selected cards to the board?')
+    await confirmDialog.accept()
+  })
+  await addButton.click()
+
+  const warning =
+    'The connection was lost after the request was sent. ' +
+    'A selected card may already have been added. ' +
+    'Check the board before trying again.'
+  await expect(page.locator('#prd-upload-status')).toHaveText(warning)
+  await expect(page.locator('#prd-upload-status')).toHaveAttribute(
+    'role',
+    'alert',
+  )
+  await expect(page.locator('#prd-draft-list .prd-draft-card')).toHaveCount(2)
+  await expect(addButton).toBeDisabled()
+
+  let state = await getMockState()
+  expect(
+    state.cards.filter((card) => card.title === 'پیش‌نویس فارسی'),
+  ).toHaveLength(1)
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
+
+  await page.locator('#prd-ambiguous-ack').check()
+  await expect(addButton).toBeEnabled()
+  page.once('dialog', async (confirmDialog) => {
+    expect(confirmDialog.message()).toBe('Add 2 selected cards to the board?')
+    await confirmDialog.accept()
+  })
+  await addButton.click()
+  await expect(page.locator('#prd-upload-status')).toHaveText(
+    '2 cards added to the board. 0 cards failed.',
+  )
+  await expect(page.locator('#prd-draft-list .prd-draft-card')).toHaveCount(0)
+
+  state = await getMockState()
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/cards',
+    ),
+  ).toHaveLength(3)
+  expect(
+    state.cards.filter((card) => card.title === 'پیش‌نویس فارسی'),
   ).toHaveLength(2)
 })
 

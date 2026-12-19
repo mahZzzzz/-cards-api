@@ -93,6 +93,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A transport failure has no definitive application response: the request may
+ * have reached the server and committed even though the browser lost the
+ * response. Non-ApiError exceptions cover dropped sockets/network failures,
+ * and proxy/gateway timeout statuses (408/502/503/504) can be produced when an
+ * upstream response is lost after processing. Other ApiError responses
+ * (validation, permission, conflict or ordinary server failures) remain
+ * definitive server rejections.
+ */
+export function isAmbiguousTransportFailure(error: unknown): boolean {
+  if (!(error instanceof ApiError)) {
+    return true
+  }
+
+  return [408, 502, 503, 504].includes(error.status)
+}
+
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
 }

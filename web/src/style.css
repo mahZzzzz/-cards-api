@@ -365,6 +365,20 @@ body {
   margin-top: 1rem;
 }
 
+.ambiguous-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  color: #92400e;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ambiguous-ack input {
+  margin-top: 0.25rem;
+}
+
 .card-create-modal [role="alert"]:focus-visible {
   outline: 2px solid #4f46e5;
   outline-offset: 2px;

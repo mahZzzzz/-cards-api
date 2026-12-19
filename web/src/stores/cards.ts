@@ -1,5 +1,9 @@
 import { defineStore, type Pinia } from 'pinia'
-import { ApiError, type ApiClient } from '../api/client'
+import {
+  ApiError,
+  isAmbiguousTransportFailure,
+  type ApiClient,
+} from '../api/client'
 import {
   createCard as postCard,
   createComment as postComment,
@@ -57,7 +61,11 @@ export const BLOCKED_STAGE_MESSAGE =
   'You cannot move this card to the next stage.'
 export const ASSIGNMENT_SAVE_ERROR_MESSAGE = 'The assignment was not saved.'
 export const COMMENT_CREATE_ERROR_MESSAGE = 'Could not add the comment.'
+export const COMMENT_CREATE_AMBIGUOUS_MESSAGE =
+  'The connection was lost after the request was sent. The comment may already have been added. Check the comments before trying again.'
 export const CARD_CREATE_ERROR_MESSAGE = 'Could not create the card.'
+export const CARD_CREATE_AMBIGUOUS_MESSAGE =
+  'The connection was lost after the request was sent. The card may already have been created. Check the board before trying again.'
 export const CARD_CREATED_MESSAGE = 'Card created.'
 export const DELETE_CARD_ERROR_MESSAGE = 'Could not delete the card.'
 export const DELETE_CARD_FORBIDDEN_MESSAGE =
@@ -113,6 +121,8 @@ const useCardsStoreDefinition = defineStore('cards', {
     createMutationState: 'idle' as CardMutationState,
     createError: '',
     createErrorField: null as CardCreateField | null,
+    createAmbiguous: false,
+    createAmbiguityAcknowledged: false,
     createSuccessMessage: '',
     createRequestId: 0,
     comments: [] as Comment[],
@@ -120,6 +130,8 @@ const useCardsStoreDefinition = defineStore('cards', {
     commentsError: '',
     commentMutationState: 'idle' as CardMutationState,
     commentMutationError: '',
+    commentAmbiguous: false,
+    commentAmbiguityAcknowledged: false,
     commentRequestId: 0,
     detailsRequestId: 0,
   }),
@@ -163,6 +175,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       this.createMutationState = 'idle'
       this.createError = ''
       this.createErrorField = null
+      this.createAmbiguous = false
+      this.createAmbiguityAcknowledged = false
       this.createSuccessMessage = ''
       this.createRequestId += 1
       this.comments = []
@@ -170,6 +184,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       this.commentsError = ''
       this.commentMutationState = 'idle'
       this.commentMutationError = ''
+      this.commentAmbiguous = false
+      this.commentAmbiguityAcknowledged = false
       this.commentRequestId += 1
       this.detailsRequestId += 1
     },
@@ -257,7 +273,9 @@ const useCardsStoreDefinition = defineStore('cards', {
     },
     openCreateCard(): void {
       this.createOpen = true
-      this.createError = ''
+      if (!this.createAmbiguous) {
+        this.createError = ''
+      }
       this.createErrorField = null
       this.createSuccessMessage = ''
     },
@@ -267,8 +285,15 @@ const useCardsStoreDefinition = defineStore('cards', {
       }
 
       this.createOpen = false
-      this.createError = ''
-      this.createErrorField = null
+      if (!this.createAmbiguous) {
+        this.createError = ''
+        this.createErrorField = null
+      }
+    },
+    acknowledgeCreateAmbiguity(acknowledged = true): void {
+      if (this.createAmbiguous) {
+        this.createAmbiguityAcknowledged = acknowledged
+      }
     },
     /**
      * Validate locally, submit through the typed POST /cards wrapper, then
@@ -284,6 +309,10 @@ const useCardsStoreDefinition = defineStore('cards', {
         return false
       }
 
+      if (this.createAmbiguous && !this.createAmbiguityAcknowledged) {
+        return false
+      }
+
       const authStore = useAuthStore()
       const sessionEpoch = authStore.sessionEpoch
       const fields: CardCreateFields =
@@ -295,6 +324,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       if (!plan.ok) {
         this.createRequestId += 1
         this.createMutationState = 'idle'
+        this.createAmbiguous = false
+        this.createAmbiguityAcknowledged = false
         this.createError = plan.message
         this.createErrorField = plan.field
         this.createSuccessMessage = ''
@@ -304,6 +335,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       const requestId = this.createRequestId + 1
       this.createRequestId = requestId
       this.createMutationState = 'saving'
+      this.createAmbiguous = false
+      this.createAmbiguityAcknowledged = false
       this.createError = ''
       this.createErrorField = null
       this.createSuccessMessage = ''
@@ -317,6 +350,8 @@ const useCardsStoreDefinition = defineStore('cards', {
 
         if (this.createRequestId === requestId) {
           this.createOpen = false
+          this.createAmbiguous = false
+          this.createAmbiguityAcknowledged = false
           this.createError = ''
           this.createErrorField = null
           this.createSuccessMessage = CARD_CREATED_MESSAGE
@@ -340,10 +375,18 @@ const useCardsStoreDefinition = defineStore('cards', {
           this.createRequestId === requestId
         ) {
           this.createMutationState = 'idle'
-          this.createError = sanitizeMutationError(
-            error,
-            CARD_CREATE_ERROR_MESSAGE,
-          )
+          if (isAmbiguousTransportFailure(error)) {
+            this.createAmbiguous = true
+            this.createAmbiguityAcknowledged = false
+            this.createError = CARD_CREATE_AMBIGUOUS_MESSAGE
+          } else {
+            this.createAmbiguous = false
+            this.createAmbiguityAcknowledged = false
+            this.createError = sanitizeMutationError(
+              error,
+              CARD_CREATE_ERROR_MESSAGE,
+            )
+          }
           this.createErrorField = null
           this.createSuccessMessage = ''
         }
@@ -379,6 +422,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       this.commentRequestId += 1
       this.commentMutationState = 'idle'
       this.commentMutationError = ''
+      this.commentAmbiguous = false
+      this.commentAmbiguityAcknowledged = false
 
       const isCurrentRequest = () =>
         this.detailsRequestId === requestId &&
@@ -450,6 +495,13 @@ const useCardsStoreDefinition = defineStore('cards', {
       this.commentRequestId += 1
       this.commentMutationState = 'idle'
       this.commentMutationError = ''
+      this.commentAmbiguous = false
+      this.commentAmbiguityAcknowledged = false
+    },
+    acknowledgeCommentAmbiguity(acknowledged = true): void {
+      if (this.commentAmbiguous) {
+        this.commentAmbiguityAcknowledged = acknowledged
+      }
     },
     startCardEdit(): void {
       if (!this.selectedCard) {
@@ -719,6 +771,10 @@ const useCardsStoreDefinition = defineStore('cards', {
         return false
       }
 
+      if (this.commentAmbiguous && !this.commentAmbiguityAcknowledged) {
+        return false
+      }
+
       const authStore = useAuthStore()
       const sessionEpoch = authStore.sessionEpoch
       const rawText =
@@ -730,6 +786,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       if (!plan.ok) {
         this.commentRequestId += 1
         this.commentMutationState = 'idle'
+        this.commentAmbiguous = false
+        this.commentAmbiguityAcknowledged = false
         this.commentMutationError = plan.message
         return false
       }
@@ -738,6 +796,8 @@ const useCardsStoreDefinition = defineStore('cards', {
       const detailsRequestId = this.detailsRequestId
       this.commentRequestId = requestId
       this.commentMutationState = 'saving'
+      this.commentAmbiguous = false
+      this.commentAmbiguityAcknowledged = false
       this.commentMutationError = ''
 
       const isCurrentRequest = () =>
@@ -771,6 +831,8 @@ const useCardsStoreDefinition = defineStore('cards', {
 
           this.commentMutationState = 'idle'
           this.commentMutationError = ''
+          this.commentAmbiguous = false
+          this.commentAmbiguityAcknowledged = false
         }
 
         return authStore.sessionEpoch === sessionEpoch
@@ -780,10 +842,18 @@ const useCardsStoreDefinition = defineStore('cards', {
           this.commentRequestId === requestId
         ) {
           this.commentMutationState = 'idle'
-          this.commentMutationError = sanitizeMutationError(
-            error,
-            COMMENT_CREATE_ERROR_MESSAGE,
-          )
+          if (isAmbiguousTransportFailure(error)) {
+            this.commentAmbiguous = true
+            this.commentAmbiguityAcknowledged = false
+            this.commentMutationError = COMMENT_CREATE_AMBIGUOUS_MESSAGE
+          } else {
+            this.commentAmbiguous = false
+            this.commentAmbiguityAcknowledged = false
+            this.commentMutationError = sanitizeMutationError(
+              error,
+              COMMENT_CREATE_ERROR_MESSAGE,
+            )
+          }
         }
 
         return false

@@ -1,14 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createApiClient } from '../src/api/client.ts'
+import {
+  ApiError,
+  createApiClient,
+  isAmbiguousTransportFailure,
+} from '../src/api/client.ts'
 import { previewPrd } from '../src/api/prd.ts'
 import {
   duplicateMatchesView,
   mapPrdPreview,
   planPrdDraftCreate,
   prdAddConfirmationMessage,
+  prdAmbiguousCreateMessage,
   prdCreateStatus,
   prdPreviewStatus,
+  PRD_CREATE_AMBIGUOUS_MESSAGE,
   PRD_DUPLICATE_MESSAGE,
   PRD_FILE_REQUIRED_MESSAGE,
   PRD_SELECTION_REQUIRED_MESSAGE,
@@ -290,4 +296,32 @@ test('status helpers preserve the legacy wording', () => {
   )
   assert.equal(PRD_FILE_REQUIRED_MESSAGE, 'Please select a PDF file.')
   assert.equal(PRD_SELECTION_REQUIRED_MESSAGE, 'Please select at least one card.')
+})
+
+test('transport ambiguity classification separates network failures from HTTP errors', () => {
+  assert.equal(isAmbiguousTransportFailure(new TypeError('fetch failed')), true)
+  assert.equal(isAmbiguousTransportFailure(new Error('socket lost')), true)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(422, { detail: 'invalid' })), false)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(403, { detail: 'denied' })), false)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(500, { detail: 'boom' })), false)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(408, { detail: 'timeout' })), true)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(502, { detail: 'bad gateway' })), true)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(503, { detail: 'unavailable' })), true)
+  assert.equal(isAmbiguousTransportFailure(new ApiError(504, { detail: 'gateway timeout' })), true)
+})
+
+test('ambiguous PRD create wording warns that a card may already exist', () => {
+  assert.equal(
+    PRD_CREATE_AMBIGUOUS_MESSAGE,
+    'The connection was lost after the request was sent. ' +
+      'A selected card may already have been added. ' +
+      'Check the board before trying again.',
+  )
+  assert.equal(prdAmbiguousCreateMessage(0), PRD_CREATE_AMBIGUOUS_MESSAGE)
+  assert.equal(
+    prdAmbiguousCreateMessage(2),
+    '2 cards were added before the connection was lost. ' +
+      'A selected card may already have been added. ' +
+      'Check the board before trying again.',
+  )
 })

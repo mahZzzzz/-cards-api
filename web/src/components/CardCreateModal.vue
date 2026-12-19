@@ -20,17 +20,22 @@ const props = withDefaults(
     mutationState?: CardMutationState
     mutationError?: string
     errorField?: CardCreateField | null
+    mutationAmbiguous?: boolean
+    ambiguityAcknowledged?: boolean
   }>(),
   {
     mutationState: 'idle',
     mutationError: '',
     errorField: null,
+    mutationAmbiguous: false,
+    ambiguityAcknowledged: false,
   },
 )
 
 const emit = defineEmits<{
   close: []
   submit: [fields: CardCreateFields]
+  acknowledgeAmbiguity: [acknowledged: boolean]
 }>()
 
 const dialogRef = ref<HTMLElement | null>(null)
@@ -41,6 +46,9 @@ const title = ref('')
 const description = ref('')
 
 const isSaving = computed(() => props.mutationState === 'saving')
+const needsAmbiguityAcknowledgement = computed(
+  () => props.mutationAmbiguous && !props.ambiguityAcknowledged,
+)
 
 function focusField(field: CardCreateField) {
   const target =
@@ -58,7 +66,7 @@ watch(
 )
 
 function submitCreate() {
-  if (isSaving.value) {
+  if (isSaving.value || needsAmbiguityAcknowledgement.value) {
     return
   }
 
@@ -75,6 +83,10 @@ function submitCreate() {
     title: title.value,
     description: description.value,
   })
+}
+
+function acknowledgeAmbiguity(event: Event) {
+  emit('acknowledgeAmbiguity', (event.target as HTMLInputElement).checked)
 }
 
 function requestClose() {
@@ -215,6 +227,21 @@ onBeforeUnmount(() => {
           {{ mutationError }}
         </p>
 
+        <label
+          v-if="mutationAmbiguous"
+          class="ambiguous-ack"
+          for="create-card-ambiguous-ack"
+        >
+          <input
+            id="create-card-ambiguous-ack"
+            type="checkbox"
+            :checked="ambiguityAcknowledged"
+            :disabled="isSaving"
+            @change="acknowledgeAmbiguity"
+          />
+          I understand the card may already exist and want to try again
+        </label>
+
         <div class="modal-actions">
           <button
             type="button"
@@ -225,7 +252,7 @@ onBeforeUnmount(() => {
           <button
             type="submit"
             class="modal-close-button modal-primary-button"
-            :disabled="isSaving"
+            :disabled="isSaving || needsAmbiguityAcknowledgement"
           >{{ isSaving ? 'Creating...' : 'Create Card' }}</button>
         </div>
       </form>

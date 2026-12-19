@@ -1,5 +1,9 @@
 import { defineStore, type Pinia } from 'pinia'
-import { ApiError, type ApiClient } from '../api/client'
+import {
+  ApiError,
+  isAmbiguousTransportFailure,
+  type ApiClient,
+} from '../api/client'
 import { createCard as postCard } from '../api/cards'
 import { previewPrd } from '../api/prd'
 import { apiClient } from '../api/instance'
@@ -7,6 +11,7 @@ import { sanitizeBoardError } from '../board/board'
 import {
   mapPrdPreview,
   planPrdDraftCreate,
+  prdAmbiguousCreateMessage,
   prdCreateStatus,
   prdPreviewStatus,
   PRD_FILE_REQUIRED_MESSAGE,
@@ -45,6 +50,8 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
     createState: 'idle' as PrdCreateState,
     createError: '',
     createMessage: '',
+    createAmbiguous: false,
+    createAmbiguityAcknowledged: false,
     previewRequestId: 0,
   }),
   getters: {
@@ -75,6 +82,13 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
       this.createState = 'idle'
       this.createError = ''
       this.createMessage = ''
+      this.createAmbiguous = false
+      this.createAmbiguityAcknowledged = false
+    },
+    acknowledgeCreateAmbiguity(acknowledged = true): void {
+      if (this.createAmbiguous) {
+        this.createAmbiguityAcknowledged = acknowledged
+      }
     },
     reportMissingFile(): void {
       this.previewState = 'error'
@@ -113,6 +127,8 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
       this.ambiguities = []
       this.createError = ''
       this.createMessage = ''
+      this.createAmbiguous = false
+      this.createAmbiguityAcknowledged = false
 
       try {
         const breakdown = await previewPrd(client, file, { use_ocr: useOcr })
@@ -181,6 +197,10 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
         return false
       }
 
+      if (this.createAmbiguous && !this.createAmbiguityAcknowledged) {
+        return false
+      }
+
       const selected = [...this.selectedDrafts]
 
       if (selected.length === 0) {
@@ -191,11 +211,14 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
       const authStore = useAuthStore()
       const sessionEpoch = authStore.sessionEpoch
       this.createState = 'saving'
+      this.createAmbiguous = false
+      this.createAmbiguityAcknowledged = false
       this.createError = ''
       this.createMessage = ''
 
       let addedCount = 0
       let failedCount = 0
+      let ambiguous = false
 
       for (const draft of selected) {
         if (authStore.sessionEpoch !== sessionEpoch) {
@@ -219,6 +242,14 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
             return false
           }
 
+          if (isAmbiguousTransportFailure(error)) {
+            ambiguous = true
+            this.createAmbiguous = true
+            this.createAmbiguityAcknowledged = false
+            this.createError = prdAmbiguousCreateMessage(addedCount)
+            break
+          }
+
           failedCount += 1
 
           if (error instanceof ApiError && error.status === 401) {
@@ -235,7 +266,9 @@ const usePrdPreviewStoreDefinition = defineStore('prdPreview', {
       }
 
       this.createState = 'idle'
-      this.createMessage = prdCreateStatus(addedCount, failedCount)
+      if (!ambiguous) {
+        this.createMessage = prdCreateStatus(addedCount, failedCount)
+      }
       return addedCount > 0
     },
   },

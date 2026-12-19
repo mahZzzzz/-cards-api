@@ -462,6 +462,89 @@ test('partial failures keep failed drafts selected and still refresh the board',
   )
 })
 
+test('ambiguous transport failure stops further posts, warns and blocks retry until acknowledged', async () => {
+  let postCount = 0
+  let getCount = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards' && method === 'POST') {
+        postCount += 1
+        if (postCount === 2) {
+          throw new TypeError('socket lost token=secret')
+        }
+        return jsonResponse(
+          {
+            id: 300 + postCount,
+            status: 'spec',
+            title: `Created ${postCount}`,
+            description: '',
+            assignee: null,
+            assignee_id: null,
+          },
+          201,
+        )
+      }
+      if (target === 'http://cards.test/cards' && method === 'GET') {
+        getCount += 1
+        return jsonResponse([])
+      }
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const { prd } = useFreshStores()
+  prd.$patch({
+    previewState: 'ready',
+    drafts: [draft(0), draft(1), draft(2)],
+    selectedDraftIds: [0, 1, 2],
+  })
+
+  assert.equal(await prd.createSelectedDrafts(client), true)
+
+  assert.equal(postCount, 2)
+  assert.equal(getCount, 1)
+  assert.deepEqual(
+    prd.drafts.map((item) => item.id),
+    [1, 2],
+  )
+  assert.deepEqual(prd.selectedDraftIds, [1, 2])
+  assert.equal(prd.createState, 'idle')
+  assert.equal(prd.createMessage, '')
+  assert.equal(prd.createAmbiguous, true)
+  assert.equal(prd.createAmbiguityAcknowledged, false)
+  assert.equal(
+    prd.createError,
+    '1 cards were added before the connection was lost. ' +
+      'A selected card may already have been added. ' +
+      'Check the board before trying again.',
+  )
+  assert.ok(!prd.createError.includes('secret'))
+
+  assert.equal(await prd.createSelectedDrafts(client), false)
+  assert.equal(postCount, 2)
+  assert.equal(getCount, 1)
+  prd.acknowledgeCreateAmbiguity(false)
+  assert.equal(await prd.createSelectedDrafts(client), false)
+  assert.equal(postCount, 2)
+
+  prd.acknowledgeCreateAmbiguity(true)
+  assert.equal(await prd.createSelectedDrafts(client), true)
+  assert.equal(postCount, 4)
+  assert.equal(getCount, 2)
+  assert.deepEqual(prd.drafts, [])
+  assert.deepEqual(prd.selectedDraftIds, [])
+  assert.equal(prd.createState, 'idle')
+  assert.equal(prd.createAmbiguous, false)
+  assert.equal(prd.createAmbiguityAcknowledged, false)
+  assert.equal(prd.createError, '')
+  assert.equal(
+    prd.createMessage,
+    '2 cards added to the board. 0 cards failed.',
+  )
+})
+
 test('a 401 stops further attempts and keeps the remaining drafts selected', async () => {
   const requests = []
   const client = createApiClient({
@@ -732,4 +815,45 @@ test('renders empty, submitting, success and sanitized error states', async () =
   })
   assert.ok(selectionError.includes('role="alert"'))
   assert.ok(selectionError.includes('Please select at least one card.'))
+
+  const warning =
+    'The connection was lost after the request was sent. ' +
+    'A selected card may already have been added. ' +
+    'Check the board before trying again.'
+  const ambiguous = await renderPanel({
+    previewState: 'ready',
+    drafts: [draft(0)],
+    selectedDraftIds: [0],
+    createError: warning,
+    createAmbiguous: true,
+    createAmbiguityAcknowledged: false,
+  })
+  assert.ok(ambiguous.includes('role="alert"'))
+  assert.ok(ambiguous.includes(warning))
+  assert.ok(ambiguous.includes('id="prd-ambiguous-ack"'))
+  assert.ok(
+    ambiguous.includes(
+      'I understand a selected card may already have been added and want to try again',
+    ),
+  )
+  const ambiguousButton =
+    ambiguous.match(/<button[^>]*id="prd-add-selected-btn"[^>]*>/)?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(ambiguousButton))
+
+  const acknowledged = await renderPanel({
+    previewState: 'ready',
+    drafts: [draft(0)],
+    selectedDraftIds: [0],
+    createError: warning,
+    createAmbiguous: true,
+    createAmbiguityAcknowledged: true,
+  })
+  const acknowledgedButton =
+    acknowledged.match(/<button[^>]*id="prd-add-selected-btn"[^>]*>/)?.[0] ??
+    ''
+  assert.ok(!/\bdisabled\b/.test(acknowledgedButton))
+  assert.match(
+    acknowledged,
+    /<input[^>]*id="prd-ambiguous-ack"[^>]*\bchecked\b/,
+  )
 })

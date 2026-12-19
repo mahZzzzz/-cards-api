@@ -10,6 +10,16 @@ export const PRD_DUPLICATE_MESSAGE =
   'Possible duplicate - review before adding'
 export const PRD_FILE_REQUIRED_MESSAGE = 'Please select a PDF file.'
 export const PRD_SELECTION_REQUIRED_MESSAGE = 'Please select at least one card.'
+export const PRD_CREATE_AMBIGUOUS_MESSAGE =
+  'The connection was lost after the request was sent. A selected card may already have been added. Check the board before trying again.'
+
+export function prdAmbiguousCreateMessage(addedCount: number): string {
+  if (addedCount <= 0) {
+    return PRD_CREATE_AMBIGUOUS_MESSAGE
+  }
+
+  return `${addedCount} cards were added before the connection was lost. A selected card may already have been added. Check the board before trying again.`
+}
 
 export interface PrdDuplicateMatchView {
   readonly title: string

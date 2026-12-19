@@ -15,6 +15,8 @@ const {
   createState,
   createError,
   createMessage,
+  createAmbiguous,
+  createAmbiguityAcknowledged,
   allDraftsSelected,
 } = storeToRefs(prdStore)
 
@@ -25,6 +27,9 @@ const useOcr = ref(false)
 
 const isUploading = computed(() => previewState.value === 'uploading')
 const isSaving = computed(() => createState.value === 'saving')
+const needsAmbiguityAcknowledgement = computed(
+  () => createAmbiguous.value && !createAmbiguityAcknowledged.value,
+)
 const isBusy = computed(() => isUploading.value || isSaving.value)
 const hasDrafts = computed(() => drafts.value.length > 0)
 const hasError = computed(() =>
@@ -88,8 +93,14 @@ function toggleAll() {
   prdStore.toggleAllDraftsSelection()
 }
 
+function acknowledgeAmbiguity(event: Event) {
+  prdStore.acknowledgeCreateAmbiguity(
+    (event.target as HTMLInputElement).checked,
+  )
+}
+
 function addSelected() {
-  if (isSaving.value) {
+  if (isSaving.value || needsAmbiguityAcknowledgement.value) {
     return
   }
 
@@ -230,6 +241,21 @@ function addSelected() {
         </li>
       </ul>
 
+      <label
+        v-if="createAmbiguous"
+        class="ambiguous-ack"
+        for="prd-ambiguous-ack"
+      >
+        <input
+          id="prd-ambiguous-ack"
+          type="checkbox"
+          :checked="createAmbiguityAcknowledged"
+          :disabled="isSaving"
+          @change="acknowledgeAmbiguity"
+        />
+        I understand a selected card may already have been added and want to try again
+      </label>
+
       <div class="prd-review-actions">
         <button
           id="prd-select-all-btn"
@@ -243,7 +269,7 @@ function addSelected() {
         <button
           id="prd-add-selected-btn"
           type="button"
-          :disabled="isSaving"
+          :disabled="isSaving || needsAmbiguityAcknowledgement"
           @click="addSelected"
         >
           {{ isSaving ? 'Adding cards...' : 'Add Selected Cards to Board' }}

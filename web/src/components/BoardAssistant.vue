@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   ASSISTANT_CONFIRMING_MESSAGE,
+  ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE,
   ASSISTANT_CONFIRM_ERROR_MESSAGE,
   ASSISTANT_EMPTY_MESSAGE,
   ASSISTANT_LOADING_MESSAGE,
@@ -20,6 +21,8 @@ const {
   pendingProposal,
   proposalState,
   proposalError,
+  proposalAmbiguous,
+  proposalAmbiguityAcknowledged,
   noticeMessage,
 } = storeToRefs(assistantStore)
 
@@ -34,6 +37,9 @@ const hasError = computed(
   () => requestState.value === 'error' || Boolean(errorMessage.value),
 )
 const hasProposalError = computed(() => Boolean(proposalError.value))
+const needsProposalAcknowledgement = computed(
+  () => proposalAmbiguous.value && !proposalAmbiguityAcknowledged.value,
+)
 const hasStatusError = computed(
   () => hasError.value || hasProposalError.value,
 )
@@ -45,7 +51,8 @@ const proposalErrorText = computed(() => {
     return ''
   }
 
-  return proposalError.value === ASSISTANT_CONFIRM_ERROR_MESSAGE
+  return proposalError.value === ASSISTANT_CONFIRM_ERROR_MESSAGE ||
+    proposalError.value === ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE
     ? proposalError.value
     : `Could not apply the change: ${proposalError.value}`
 })
@@ -105,11 +112,17 @@ function submitPrompt() {
 }
 
 function confirmProposal() {
-  if (isBusy.value) {
+  if (isBusy.value || needsProposalAcknowledgement.value) {
     return
   }
 
   void assistantStore.confirmProposal()
+}
+
+function acknowledgeProposalAmbiguity(event: Event) {
+  assistantStore.acknowledgeProposalAmbiguity(
+    (event.target as HTMLInputElement).checked,
+  )
 }
 
 function cancelProposal() {
@@ -170,6 +183,20 @@ function cancelProposal() {
         <p class="assistant-proposal-note" dir="auto">
           {{ ASSISTANT_PREVIEW_NOTE }}
         </p>
+        <label
+          v-if="proposalAmbiguous"
+          class="ambiguous-ack"
+          for="assistant-ambiguous-ack"
+        >
+          <input
+            id="assistant-ambiguous-ack"
+            type="checkbox"
+            :checked="proposalAmbiguityAcknowledged"
+            :disabled="isBusy"
+            @change="acknowledgeProposalAmbiguity"
+          />
+          I understand the change may already be applied and want to try again
+        </label>
         <div
           class="assistant-proposal-actions"
           role="group"
@@ -178,7 +205,7 @@ function cancelProposal() {
           <button
             id="assistant-confirm-btn"
             type="button"
-            :disabled="isBusy"
+            :disabled="isBusy || needsProposalAcknowledgement"
             @click="confirmProposal"
           >Confirm</button>
           <button

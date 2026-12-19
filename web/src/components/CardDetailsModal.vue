@@ -34,6 +34,8 @@ const props = withDefaults(
     commentsError: string
     commentMutationState?: CardMutationState
     commentMutationError?: string
+    commentMutationAmbiguous?: boolean
+    commentAmbiguityAcknowledged?: boolean
     viewerId?: number | null
     viewerRole?: UserRole | null
   }>(),
@@ -43,6 +45,8 @@ const props = withDefaults(
     mutationError: '',
     commentMutationState: 'idle',
     commentMutationError: '',
+    commentMutationAmbiguous: false,
+    commentAmbiguityAcknowledged: false,
     viewerId: null,
     viewerRole: null,
   },
@@ -58,6 +62,7 @@ const emit = defineEmits<{
   assignToMe: []
   removeAssignment: []
   addComment: [text: string]
+  acknowledgeCommentAmbiguity: [acknowledged: boolean]
   delete: []
 }>()
 
@@ -107,6 +112,10 @@ watch(
 
 const isSaving = computed(() => props.mutationState === 'saving')
 const isCommentSaving = computed(() => props.commentMutationState === 'saving')
+const needsCommentAcknowledgement = computed(
+  () =>
+    props.commentMutationAmbiguous && !props.commentAmbiguityAcknowledged,
+)
 const assignmentDisplayText = computed(() =>
   assignmentDisplay(props.card, props.viewerId),
 )
@@ -198,11 +207,18 @@ function requestRemoveAssignment() {
 }
 
 function submitComment() {
-  if (isCommentSaving.value) {
+  if (isCommentSaving.value || needsCommentAcknowledgement.value) {
     return
   }
 
   emit('addComment', commentText.value)
+}
+
+function acknowledgeCommentAmbiguity(event: Event) {
+  emit(
+    'acknowledgeCommentAmbiguity',
+    (event.target as HTMLInputElement).checked,
+  )
 }
 
 function requestDelete() {
@@ -503,12 +519,26 @@ onBeforeUnmount(() => {
           >
             {{ commentMutationError }}
           </p>
+          <label
+            v-if="commentMutationAmbiguous"
+            class="ambiguous-ack"
+            for="comment-ambiguous-ack"
+          >
+            <input
+              id="comment-ambiguous-ack"
+              type="checkbox"
+              :checked="commentAmbiguityAcknowledged"
+              :disabled="isCommentSaving"
+              @change="acknowledgeCommentAmbiguity"
+            />
+            I understand the comment may already exist and want to try again
+          </label>
           <div class="comment-actions">
             <button
               id="add-comment-btn"
               type="submit"
               class="modal-close-button modal-primary-button"
-              :disabled="isCommentSaving"
+              :disabled="isCommentSaving || needsCommentAcknowledgement"
             >{{ isCommentSaving ? 'Adding...' : 'Add Comment' }}</button>
           </div>
         </form>

@@ -789,6 +789,8 @@ test('failed confirmations keep the preview with sanitized errors and allow reco
     assert.equal(await store.confirmProposal(client), false)
     assert.equal(store.proposalState, 'idle')
     assert.equal(store.proposalError, scenario.expected)
+    assert.equal(store.proposalAmbiguous, false)
+    assert.equal(store.proposalAmbiguityAcknowledged, false)
     assert.deepEqual(store.pendingProposal, proposal)
     assert.equal(store.noticeMessage, '')
     assert.equal(requests.length, 2)
@@ -813,10 +815,24 @@ test('failed confirmations keep the preview with sanitized errors and allow reco
   assert.equal(await networkStore.confirmProposal(networkFailure.client), false)
   assert.equal(
     networkStore.proposalError,
-    assistantLogic.ASSISTANT_CONFIRM_ERROR_MESSAGE,
+    assistantLogic.ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE,
   )
+  assert.equal(networkStore.proposalAmbiguous, true)
+  assert.equal(networkStore.proposalAmbiguityAcknowledged, false)
   assert.ok(!networkStore.proposalError.includes('secret'))
   assert.deepEqual(networkStore.pendingProposal, proposal)
+  assert.equal(networkFailure.requests.length, 2)
+  assert.equal(
+    await networkStore.confirmProposal(networkFailure.client),
+    false,
+  )
+  assert.equal(networkFailure.requests.length, 2)
+  networkStore.acknowledgeProposalAmbiguity(false)
+  assert.equal(
+    await networkStore.confirmProposal(networkFailure.client),
+    false,
+  )
+  assert.equal(networkFailure.requests.length, 2)
 
   const errorHtml = await renderPanel({
     messages: networkStore.messages,
@@ -861,6 +877,155 @@ test('failed confirmations keep the preview with sanitized errors and allow reco
   assert.equal(await retryStore.confirmProposal(retryClient.client), true)
   assert.equal(retryStore.pendingProposal, null)
   assert.equal(retryStore.proposalError, '')
+})
+
+test('ambiguous confirmations keep the proposal, warn and block retry until acknowledged', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'کارت\u200cمبهم',
+    description: '',
+  }
+  let postCount = 0
+  const { client, requests } = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد', proposal })
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'POST') {
+      postCount += 1
+      if (postCount === 1) {
+        throw new TypeError('socket lost token=secret')
+      }
+      return jsonResponse(
+        {
+          id: 55,
+          title: proposal.title,
+          description: '',
+          status: 'spec',
+          assignee: null,
+          assignee_id: null,
+        },
+        201,
+      )
+    }
+    if (url === 'http://cards.test/cards' && init.method === 'GET') {
+      return jsonResponse([])
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`)
+  })
+  const { assistant } = useFreshStores()
+
+  assert.equal(await assistant.submitPrompt('بساز', client), true)
+  assert.equal(await assistant.confirmProposal(client), false)
+  assert.equal(postCount, 1)
+  assert.equal(assistant.proposalAmbiguous, true)
+  assert.equal(assistant.proposalAmbiguityAcknowledged, false)
+  assert.equal(
+    assistant.proposalError,
+    assistantLogic.ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE,
+  )
+  assert.ok(!assistant.proposalError.includes('secret'))
+  assert.deepEqual(assistant.pendingProposal, proposal)
+  assert.equal(assistant.noticeMessage, '')
+
+  assert.equal(await assistant.confirmProposal(client), false)
+  assert.equal(postCount, 1)
+  assistant.acknowledgeProposalAmbiguity(false)
+  assert.equal(await assistant.confirmProposal(client), false)
+  assert.equal(postCount, 1)
+
+  assistant.acknowledgeProposalAmbiguity(true)
+  assert.equal(await assistant.confirmProposal(client), true)
+  assert.equal(postCount, 2)
+  assert.equal(assistant.pendingProposal, null)
+  assert.equal(assistant.proposalAmbiguous, false)
+  assert.equal(assistant.proposalAmbiguityAcknowledged, false)
+  assert.equal(assistant.proposalError, '')
+  assert.equal(assistant.noticeMessage, 'Change saved.')
+  assert.equal(
+    requests.filter((request) => request.url === 'http://cards.test/cards' && request.init.method === 'POST').length,
+    2,
+  )
+})
+
+test('cancelling an ambiguous proposal does not reapply it and notes the uncertainty', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'لغو مبهم',
+    description: '',
+  }
+  const { client, requests } = fakeClient((url, init) => {
+    if (url === 'http://cards.test/assistant/chat') {
+      return jsonResponse({ reply: 'پیشنهاد', proposal })
+    }
+    throw new TypeError('socket lost token=secret')
+  })
+  const store = useFreshStore()
+
+  assert.equal(await store.submitPrompt('بساز', client), true)
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(store.proposalAmbiguous, true)
+  assert.equal(store.cancelProposal(), true)
+  assert.equal(store.pendingProposal, null)
+  assert.equal(store.proposalAmbiguous, false)
+  assert.equal(store.proposalAmbiguityAcknowledged, false)
+  assert.equal(
+    store.noticeMessage,
+    assistantLogic.ASSISTANT_CANCELLED_AMBIGUOUS_MESSAGE,
+  )
+  assert.equal(
+    store.messages.at(-1).text,
+    assistantLogic.ASSISTANT_CANCELLED_AMBIGUOUS_MESSAGE,
+  )
+  assert.equal(
+    requests.filter((request) => request.url.startsWith('http://cards.test/cards')).length,
+    1,
+  )
+  assert.equal(await store.confirmProposal(client), false)
+  assert.equal(
+    requests.filter((request) => request.url.startsWith('http://cards.test/cards')).length,
+    1,
+  )
+})
+
+test('ambiguous proposal warning renders an acknowledgement checkbox and disabled Confirm', async () => {
+  const proposal = {
+    action: 'create_card',
+    title: 'کارت مبهم',
+    description: '',
+  }
+  const warning = assistantLogic.ASSISTANT_CONFIRM_AMBIGUOUS_MESSAGE
+  const blocked = await renderPanel({
+    pendingProposal: proposal,
+    proposalError: warning,
+    proposalAmbiguous: true,
+    proposalAmbiguityAcknowledged: false,
+  })
+  assert.ok(blocked.includes(warning))
+  assert.ok(blocked.includes('id="assistant-ambiguous-ack"'))
+  assert.ok(
+    blocked.includes(
+      'I understand the change may already be applied and want to try again',
+    ),
+  )
+  const blockedButton =
+    blocked.match(/<button[^>]*id="assistant-confirm-btn"[^>]*>/)?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(blockedButton))
+  assert.ok(blocked.includes('role="alert"'))
+
+  const acknowledged = await renderPanel({
+    pendingProposal: proposal,
+    proposalError: warning,
+    proposalAmbiguous: true,
+    proposalAmbiguityAcknowledged: true,
+  })
+  const acknowledgedButton =
+    acknowledged.match(/<button[^>]*id="assistant-confirm-btn"[^>]*>/)?.[0] ??
+    ''
+  assert.ok(!/\bdisabled\b/.test(acknowledgedButton))
+  assert.match(
+    acknowledged,
+    /<input[^>]*id="assistant-ambiguous-ack"[^>]*\bchecked\b/,
+  )
 })
 
 test('a new prompt cannot confirm or apply an earlier proposal', async () => {

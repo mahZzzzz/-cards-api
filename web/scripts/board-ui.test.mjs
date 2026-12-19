@@ -1713,9 +1713,76 @@ test('comment validation and server errors never expose raw exceptions', async (
   assert.equal(await networkStore.createComment('Valid', networkClient), false)
   assert.equal(
     networkStore.commentMutationError,
-    'Could not add the comment.',
+    'The connection was lost after the request was sent. ' +
+      'The comment may already have been added. ' +
+      'Check the comments before trying again.',
   )
+  assert.equal(networkStore.commentAmbiguous, true)
+  assert.equal(networkStore.commentAmbiguityAcknowledged, false)
   assert.ok(!networkStore.commentMutationError.includes('secret'))
+  assert.equal(serverStore.commentAmbiguous, false)
+  assert.equal(store.commentAmbiguous, false)
+})
+
+test('ambiguous comment failures block retries until explicitly acknowledged', async () => {
+  const original = {
+    id: 43,
+    status: 'spec',
+    title: 'Ambiguous comment card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  const created = { id: 2, card_id: 43, author: 'Me', text: 'Retry comment' }
+  let postCount = 0
+  let commentsGetCount = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards/43' && method === 'GET') {
+        return jsonResponse(original)
+      }
+      if (target === 'http://cards.test/cards/43/comments' && method === 'GET') {
+        commentsGetCount += 1
+        return jsonResponse(commentsGetCount === 1 ? [] : [created])
+      }
+      if (
+        target === 'http://cards.test/cards/43/comments' &&
+        method === 'POST'
+      ) {
+        postCount += 1
+        if (postCount === 1) {
+          throw new TypeError('socket lost token=secret')
+        }
+        return jsonResponse(created, 201)
+      }
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  await store.openCardDetails(original, client)
+
+  assert.equal(await store.createComment('Retry comment', client), false)
+  assert.equal(postCount, 1)
+  assert.equal(store.commentAmbiguous, true)
+  assert.equal(store.commentAmbiguityAcknowledged, false)
+  assert.ok(!store.commentMutationError.includes('secret'))
+
+  assert.equal(await store.createComment('Retry comment', client), false)
+  assert.equal(postCount, 1)
+  store.acknowledgeCommentAmbiguity(false)
+  assert.equal(await store.createComment('Retry comment', client), false)
+  assert.equal(postCount, 1)
+
+  store.acknowledgeCommentAmbiguity(true)
+  assert.equal(await store.createComment('Retry comment', client), true)
+  assert.equal(postCount, 2)
+  assert.equal(store.commentAmbiguous, false)
+  assert.equal(store.commentAmbiguityAcknowledged, false)
+  assert.equal(store.commentMutationError, '')
+  assert.deepEqual(store.comments, [created])
 })
 
 test('delete errors keep the card and modal intact with sanitized messages', async () => {
@@ -1833,6 +1900,45 @@ test('renders admin-only Delete, assignment controls and escaped comment states'
   assert.ok(saving.includes('>Adding...</button>'))
   assert.ok(saving.includes('&lt;img src=x onerror=alert(1)&gt;'))
   assert.ok(!saving.includes('<img'))
+
+  const ambiguousWarning =
+    'The connection was lost after the request was sent. ' +
+    'The comment may already have been added. ' +
+    'Check the comments before trying again.'
+  const ambiguous = await renderBoard(
+    {
+      ...basePatch,
+      commentMutationError: ambiguousWarning,
+      commentAmbiguous: true,
+      commentAmbiguityAcknowledged: false,
+    },
+    { currentRole: 'member' },
+  )
+  assert.ok(ambiguous.includes(ambiguousWarning))
+  assert.ok(ambiguous.includes('id="comment-ambiguous-ack"'))
+  assert.ok(
+    ambiguous.includes(
+      'I understand the comment may already exist and want to try again',
+    ),
+  )
+  const ambiguousButton =
+    ambiguous.match(/<button[^>]*id="add-comment-btn"[^>]*>/)?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(ambiguousButton))
+
+  const ambiguousAcknowledged = await renderBoard(
+    {
+      ...basePatch,
+      commentMutationError: ambiguousWarning,
+      commentAmbiguous: true,
+      commentAmbiguityAcknowledged: true,
+    },
+    { currentRole: 'member' },
+  )
+  const acknowledgedButton =
+    ambiguousAcknowledged.match(
+      /<button[^>]*id="add-comment-btn"[^>]*>/,
+    )?.[0] ?? ''
+  assert.ok(!/\bdisabled\b/.test(acknowledgedButton))
 })
 
 test('store creates a card through typed POST /cards, refreshes All Cards and announces success', async () => {
@@ -2223,8 +2329,133 @@ test('creation surfaces sanitized server validation, permission and transport er
     ),
     false,
   )
-  assert.equal(networkStore.createError, 'Could not create the card.')
+  assert.equal(
+    networkStore.createError,
+    'The connection was lost after the request was sent. ' +
+      'The card may already have been created. ' +
+      'Check the board before trying again.',
+  )
+  assert.equal(networkStore.createAmbiguous, true)
+  assert.equal(networkStore.createAmbiguityAcknowledged, false)
   assert.ok(!networkStore.createError.includes('secret'))
+  assert.equal(validationStore.createAmbiguous, false)
+  assert.equal(permissionStore.createAmbiguous, false)
+  assert.equal(serverStore.createAmbiguous, false)
+})
+
+test('ambiguous create failures block duplicate submissions until explicitly acknowledged', async () => {
+  const created = {
+    id: 9,
+    status: 'spec',
+    title: 'Ambiguous card',
+    description: '',
+    assignee: null,
+    assignee_id: null,
+  }
+  let postCount = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      const method = init.method ?? 'GET'
+      if (target === 'http://cards.test/cards' && method === 'POST') {
+        postCount += 1
+        if (postCount === 1) {
+          throw new TypeError('socket lost token=secret')
+        }
+        return jsonResponse(created, 201)
+      }
+      if (target === 'http://cards.test/cards' && method === 'GET') {
+        return jsonResponse([created])
+      }
+      throw new Error(`Unexpected request: ${method} ${target}`)
+    },
+  })
+  const store = useFreshStore()
+  store.$patch({ loadState: 'ready', cards: [] })
+  store.openCreateCard()
+
+  assert.equal(
+    await store.createCard({ title: 'Ambiguous card', description: '' }, client),
+    false,
+  )
+  assert.equal(postCount, 1)
+  assert.equal(store.createAmbiguous, true)
+  assert.equal(store.createAmbiguityAcknowledged, false)
+  assert.ok(!store.createError.includes('secret'))
+
+  assert.equal(
+    await store.createCard({ title: 'Ambiguous card', description: '' }, client),
+    false,
+  )
+  assert.equal(postCount, 1)
+  store.acknowledgeCreateAmbiguity(false)
+  assert.equal(
+    await store.createCard({ title: 'Ambiguous card', description: '' }, client),
+    false,
+  )
+  assert.equal(postCount, 1)
+
+  store.acknowledgeCreateAmbiguity(true)
+  assert.equal(
+    await store.createCard({ title: 'Ambiguous card', description: '' }, client),
+    true,
+  )
+  assert.equal(postCount, 2)
+  assert.equal(store.createOpen, false)
+  assert.equal(store.createAmbiguous, false)
+  assert.equal(store.createAmbiguityAcknowledged, false)
+  assert.equal(store.createError, '')
+  assert.equal(store.createSuccessMessage, 'Card created.')
+})
+
+test('ambiguous create warning renders an acknowledgement checkbox and disabled submit', async () => {
+  const warning =
+    'The connection was lost after the request was sent. ' +
+    'The card may already have been created. ' +
+    'Check the board before trying again.'
+  const blocked = await renderBoard({
+    loadState: 'ready',
+    cards: [],
+    createOpen: true,
+    createError: warning,
+    createAmbiguous: true,
+    createAmbiguityAcknowledged: false,
+  })
+  assert.ok(blocked.includes(warning))
+  assert.ok(blocked.includes('id="create-card-ambiguous-ack"'))
+  assert.ok(
+    blocked.includes(
+      'I understand the card may already exist and want to try again',
+    ),
+  )
+  const blockedButton =
+    blocked.match(
+      /<button[^>]*type="submit"[^>]*>Create Card<\/button>/,
+    )?.[0] ?? ''
+  assert.ok(/\bdisabled\b/.test(blockedButton))
+  assert.doesNotMatch(
+    blocked,
+    /<input[^>]*id="create-card-ambiguous-ack"[^>]*\bchecked\b/,
+  )
+
+  const acknowledged = await renderBoard({
+    loadState: 'ready',
+    cards: [],
+    createOpen: true,
+    createError: warning,
+    createAmbiguous: true,
+    createAmbiguityAcknowledged: true,
+  })
+  const acknowledgedButton =
+    acknowledged.match(
+      /<button[^>]*type="submit"[^>]*>Create Card<\/button>/,
+    )?.[0] ?? ''
+  assert.ok(!/\bdisabled\b/.test(acknowledgedButton))
+  assert.match(
+    acknowledged,
+    /<input[^>]*id="create-card-ambiguous-ack"[^>]*\bchecked\b/,
+  )
 })
 
 test('create modal open and close reset feedback and refuse closing while saving', () => {
