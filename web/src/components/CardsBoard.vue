@@ -107,10 +107,15 @@ watch(
   { immediate: true },
 )
 
+// Load once per authenticated token. `/auth/me` hydration enriches the same
+// session's verified identity without changing the bearer token or
+// sessionEpoch, so it must not trigger a second board request. Session reset
+// still clears the stores via bindAuthSessionReset, and a different token
+// while the board remains mounted loads that session's board once.
 watch(
-  () => authStore.sessionEpoch,
-  () => {
-    if (authStore.isAuthenticated) {
+  () => authStore.token,
+  (token, previousToken) => {
+    if (token && token !== previousToken) {
       void cardsStore.loadBoard()
     }
   },

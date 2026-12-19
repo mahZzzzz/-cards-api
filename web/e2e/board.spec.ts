@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures'
 import {
+  TOKENS,
   USERS,
   getMockState,
   openCardDetails,
@@ -305,6 +306,213 @@ test('admin My Cards shows only cards assigned to the verified admin account', a
   await expect(page.locator('#my-cards-status')).toHaveText(
     'My Cards: showing 1 assigned card(s) for account #1.',
   )
+})
+
+test('a late My Cards response cannot overwrite All Cards after a rapid filter switch', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+
+  let releaseFiltered
+  const filteredGate = new Promise((resolve) => {
+    releaseFiltered = resolve
+  })
+  let filteredStartedResolve
+  const filteredStarted = new Promise((resolve) => {
+    filteredStartedResolve = resolve
+  })
+  let filteredServedResolve
+  const filteredServed = new Promise((resolve) => {
+    filteredServedResolve = resolve
+  })
+  const staleFilteredCards = [
+    {
+      id: 3,
+      title: 'Member card',
+      description: 'Assigned to member',
+      status: 'in_progress',
+      assignee: null,
+      assignee_id: 2,
+    },
+  ]
+
+  await page.route('**/cards*', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/cards' &&
+      url.searchParams.get('assignee') === '2'
+    ) {
+      filteredStartedResolve()
+      await filteredGate
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(staleFilteredCards),
+      })
+      filteredServedResolve()
+      return
+    }
+
+    await route.continue()
+  })
+
+  const myCards = page.getByLabel('My Cards')
+  await myCards.check()
+  await filteredStarted
+  await myCards.uncheck()
+
+  // The newer All Cards load finishes first.
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  await expect(myCards).not.toBeChecked()
+
+  const staleResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      response.request().method() === 'GET' &&
+      url.pathname === '/cards' &&
+      url.searchParams.get('assignee') === '2'
+    )
+  })
+  releaseFiltered()
+  await filteredServed
+  const response = await staleResponse
+  await response.finished()
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+  // The older filtered response must not replace the newer All Cards result.
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  await expect(page.locator('[data-card-id="1"]')).toBeVisible()
+  await expect(page.locator('#my-cards-status')).toHaveCount(0)
+  await expect(myCards).not.toBeChecked()
+  await expect(page.getByText('Loading cards...')).toHaveCount(0)
+})
+
+test('a stale board response from the previous session cannot alter the next session', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+
+  let releaseMemberRequest
+  const memberGate = new Promise((resolve) => {
+    releaseMemberRequest = resolve
+  })
+  let memberStartedResolve
+  const memberStarted = new Promise((resolve) => {
+    memberStartedResolve = resolve
+  })
+  let memberServedResolve
+  const memberServed = new Promise((resolve) => {
+    memberServedResolve = resolve
+  })
+  const staleMemberCards = [
+    {
+      id: 999,
+      title: 'Stale member card',
+      description: 'Must be ignored after logout',
+      status: 'spec',
+      assignee: null,
+      assignee_id: 2,
+    },
+  ]
+
+  await page.route('**/cards*', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/cards' &&
+      request.headers().authorization === `Bearer ${TOKENS.member}`
+    ) {
+      memberStartedResolve()
+      await memberGate
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(staleMemberCards),
+      })
+      memberServedResolve()
+      return
+    }
+
+    await route.continue()
+  })
+
+  await page.getByLabel('My Cards').check()
+  await memberStarted
+
+  await page.locator('#logout-btn').click()
+  await expect(page.locator('#login-form')).toBeVisible()
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password').fill('admin-pass')
+  await page.locator('#login-submit-btn').click()
+  await expect(page.getByTestId('session-identity')).toHaveText(
+    'Signed in as admin (admin)',
+  )
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  await expect(page.locator('[data-card-id="6"]')).toBeVisible()
+
+  const staleResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      response.request().method() === 'GET' &&
+      url.pathname === '/cards' &&
+      response.request().headers().authorization === `Bearer ${TOKENS.member}`
+    )
+  })
+  releaseMemberRequest()
+  await memberServed
+  const response = await staleResponse
+  await response.finished()
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+  await expect(page.getByTestId('session-identity')).toHaveText(
+    'Signed in as admin (admin)',
+  )
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  await expect(page.locator('[data-card-id="999"]')).toHaveCount(0)
+  await expect(page.locator('#my-cards-status')).toHaveCount(0)
+  await expect(page.getByLabel('My Cards')).not.toBeChecked()
+})
+
+test('mutation refresh after fresh login reloads the active My Cards filter once', async ({
+  page,
+}) => {
+  await signIn(page, USERS.member)
+  let state = await getMockState()
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'GET' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
+
+  await page.getByLabel('My Cards').check()
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(1)
+  const dialog = await openCardDetails(page, 3)
+  await dialog.getByRole('button', { name: 'Next Stage' }).click()
+  await expect(
+    dialog.locator('.card-detail-row').filter({ hasText: 'Status' }),
+  ).toContainText('review')
+  await expect(
+    page.locator('.column[data-status="review"] [data-card-id="3"]'),
+  ).toHaveCount(1)
+
+  state = await getMockState()
+  const boardLoads = state.requests.filter(
+    (request) => request.method === 'GET' && request.path === '/cards',
+  )
+  // Initial All Cards load, the toggle's My Cards load, one mutation refresh.
+  expect(boardLoads).toHaveLength(3)
+  expect(
+    boardLoads.filter((request) => request.query.assignee === '2'),
+  ).toHaveLength(2)
+  expect(boardLoads.at(-1)?.query.assignee).toBe('2')
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'PATCH' && request.path === '/cards/3',
+    ),
+  ).toHaveLength(1)
 })
 
 test('assignment supports account ID, Assign to me, legacy text, removal and local conflict validation', async ({

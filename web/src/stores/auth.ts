@@ -22,7 +22,6 @@ import {
   normalizeUserId,
   readStoredSession,
   SESSION_EXPIRED_MESSAGE,
-  sessionsEqual,
   writeStoredSession,
   type AuthSession,
   type SessionStorageLike,
@@ -55,8 +54,10 @@ export const useAuthStore = defineStore('auth', {
      */
     loginRequestId: 0,
     /**
-     * Increments whenever the session is replaced or cleared. Session-scoped
-     * stores use it to invalidate in-flight responses from an earlier login.
+     * Increments whenever the session credential is replaced or cleared.
+     * Session-scoped stores use it to invalidate in-flight responses from an
+     * earlier login; `/auth/me` identity enrichment of the same token is not a
+     * new session and must not reset or reload that session's data.
      */
     sessionEpoch: 0,
   }),
@@ -83,7 +84,7 @@ export const useAuthStore = defineStore('auth', {
       storage: SessionStorageLike | null = defaultSessionStorage(),
     ): AuthSession | null {
       const next = readStoredSession(storage)
-      const changed = !sessionsEqual(this.session, next)
+      const changed = this.session?.token !== next?.token
 
       this.session = next
       this.restored = true
@@ -206,7 +207,7 @@ export const useAuthStore = defineStore('auth', {
         return null
       }
 
-      const changed = !sessionsEqual(this.session, next)
+      const changed = this.session?.token !== next.token
       this.session = next
       this.expiredMessage = ''
       writeStoredSession(next, storage)

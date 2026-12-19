@@ -106,6 +106,7 @@ const useCardsStoreDefinition = defineStore('cards', {
     cards: [] as Card[],
     loadState: 'idle' as BoardLoadState,
     errorMessage: '',
+    boardRequestId: 0,
     myCardsEnabled: false,
     currentUserId: null as number | null,
     currentRole: null as UserRole | null,
@@ -160,6 +161,7 @@ const useCardsStoreDefinition = defineStore('cards', {
       this.cards = []
       this.loadState = 'idle'
       this.errorMessage = ''
+      this.boardRequestId += 1
       this.myCardsEnabled = false
       this.currentUserId = null
       this.currentRole = null
@@ -229,10 +231,14 @@ const useCardsStoreDefinition = defineStore('cards', {
     /**
      * Read-only board load. The optional client parameter is a seam for tests
      * and future composition; production calls use the shared transport.
+     * Latest-request-wins: a response from an older request, filter or session
+     * never changes cards, load state or error state.
      */
     async loadBoard(client: ApiClient = apiClient): Promise<void> {
       const authStore = useAuthStore()
       const sessionEpoch = authStore.sessionEpoch
+      const requestId = this.boardRequestId + 1
+      this.boardRequestId = requestId
       const plan = planCardsRequest(this.myCardsEnabled, this.currentUserId)
 
       if (plan === null) {
@@ -241,6 +247,10 @@ const useCardsStoreDefinition = defineStore('cards', {
       }
 
       const effectivePlan = plan ?? { mode: 'all' as const }
+      const isCurrentRequest = () =>
+        this.boardRequestId === requestId &&
+        authStore.sessionEpoch === sessionEpoch
+
       this.loadState = 'loading'
       this.errorMessage = ''
 
@@ -252,14 +262,14 @@ const useCardsStoreDefinition = defineStore('cards', {
             : undefined,
         )
 
-        if (authStore.sessionEpoch !== sessionEpoch) {
+        if (!isCurrentRequest()) {
           return
         }
 
         this.cards = cards
         this.loadState = 'ready'
       } catch (error) {
-        if (authStore.sessionEpoch !== sessionEpoch) {
+        if (!isCurrentRequest()) {
           return
         }
 

@@ -65,6 +65,64 @@ test('login validates credentials, focuses errors and restores the accessible bo
     role: 'member',
     id: 2,
   })
+  // Fresh login loading + /auth/me hydration produce exactly one board load.
+  const boardLoads = (await getMockState()).requests.filter(
+    (request) => request.method === 'GET' && request.path === '/cards',
+  )
+  expect(boardLoads).toHaveLength(1)
+  expect(boardLoads[0].token).toBe(TOKENS.member)
+})
+
+test('fresh login keeps its single board load while /auth/me hydration completes', async ({
+  page,
+}) => {
+  await configureMock({
+    delay: [{ method: 'GET', path: '/auth/me' }],
+  })
+  await signIn(page, USERS.member)
+
+  await waitForMockRequest(
+    (request) =>
+      request.method === 'GET' &&
+      request.path === '/auth/me' &&
+      request.status === 'held',
+  )
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  let state = await getMockState()
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'GET' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
+
+  await releaseHold('GET', '/auth/me')
+  await waitForMockRequest(
+    (request) =>
+      request.method === 'GET' &&
+      request.path === '/auth/me' &&
+      request.status === 200,
+  )
+
+  // Hydration updates the verified identity without resetting or reloading
+  // the board that was started for the same token.
+  await expect(page.getByLabel('My Cards')).toBeEnabled()
+  await expect(page.locator('.board [data-card-id]')).toHaveCount(6)
+  await expect(page.getByText('Loading cards...')).toHaveCount(0)
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('cardsBoardSession') || '{}'),
+  )
+  expect(stored).toMatchObject({
+    token: TOKENS.member,
+    username: 'member',
+    role: 'member',
+    id: 2,
+  })
+  state = await getMockState()
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'GET' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
 })
 
 test('authenticated session restores from sessionStorage after reload without a new login', async ({
@@ -86,11 +144,11 @@ test('authenticated session restores from sessionStorage after reload without a 
   )
   // A stored session that already has its verified id needs no /auth/me call.
   expect(newRequests.some((request) => request.path === '/auth/me')).toBe(false)
-  expect(
-    newRequests.some(
-      (request) => request.path === '/cards' && request.token === TOKENS.admin,
-    ),
-  ).toBe(true)
+  const restoredBoardLoads = newRequests.filter(
+    (request) => request.method === 'GET' && request.path === '/cards',
+  )
+  expect(restoredBoardLoads).toHaveLength(1)
+  expect(restoredBoardLoads[0].token).toBe(TOKENS.admin)
 })
 
 test('legacy id-less session hydrates identity from /auth/me and enables My Cards', async ({
@@ -119,6 +177,11 @@ test('legacy id-less session hydrates identity from /auth/me and enables My Card
   expect(state.requests.some((request) => request.path === '/auth/me')).toBe(
     true,
   )
+  expect(
+    state.requests.filter(
+      (request) => request.method === 'GET' && request.path === '/cards',
+    ),
+  ).toHaveLength(1)
   const stored = await page.evaluate(() =>
     JSON.parse(sessionStorage.getItem('cardsBoardSession') || '{}'),
   )

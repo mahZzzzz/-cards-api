@@ -10,7 +10,8 @@ B2.6b rather than fixed here.
 > B2.6b-2 added a client-side ambiguity safeguard for finding 2 (see its
 > resolution below). B2.6b-3 fixed finding 3 (immediate local logout with safe
 > session invalidation). B2.6b-4 fixed finding 4 (expired-session alert focus
-> and announcement). Finding 5 remains open for a later batch.
+> and announcement). B2.6b-5 fixed finding 5 (duplicate board loads and stale
+> board responses). All findings 1–5 are now addressed.
 
 ## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
 
@@ -179,6 +180,8 @@ B2.6b rather than fixed here.
 
 ## 5. Fresh login triggers duplicate board loads (low, related to finding 1)
 
+**Observed behavior**
+
 - Because `CardsBoard` mounts before `/auth/me` completes and then reacts to the
   `sessionEpoch` increment after hydration, a fresh UI login performs two
   `GET /cards` loads (the observed 403 test saw the first forced 403 followed by
@@ -187,6 +190,36 @@ B2.6b rather than fixed here.
 - `loadBoard` has no per-request sequence guard (only a session epoch guard),
   so overlapping loads from rapid filter changes could resolve out of order in
   future work; the tested My Cards/All Cards flows were consistent.
+
+**Acceptance tests**
+
+- `e2e/auth.spec.ts`: fresh-login single-load assertion, delayed `/auth/me`
+  hydration, reload restore, and legacy id-less hydrate tests;
+  `e2e/board.spec.ts`: rapid filter switch/out-of-order test, session-switch
+  stale response test, and mutation refresh count test;
+  `scripts/auth-ui.test.mjs`: hydration keeps the in-flight board load and
+  epoch; `scripts/board-ui.test.mjs`: overlapping request ordering, stale
+  filter success/error, and stale previous-session error tests.
+- **Resolution (B2.6b-5):**
+  - `/auth/me` identity enrichment of the same bearer token is no longer
+    treated as a new session: `sessionEpoch` advances only when the session
+    token is replaced or cleared. Hydration therefore updates the verified
+    id/role without resetting Board/PRD/Assistant state or invalidating the
+    board load already started for that token. `CardsBoard` loads once on mount
+    and once when the authenticated token actually changes while mounted,
+    instead of reloading on every epoch increment.
+  - `loadBoard` now has a monotonic per-store request sequence (also advanced on
+    session reset) in addition to the session-epoch check. Only the latest
+    request may change `cards`, `loadState` or `errorMessage`; late successes
+    and errors from an earlier filter, an earlier overlapping request or a
+    previous session are ignored.
+  - All Cards/My Cards filtering, session switching, login/logout resets,
+    session restore and mutation-triggered refreshes keep using the active
+    filter and still issue their one necessary board load.
+- **Remaining limitation:** stale requests are ignored client-side rather than
+  aborted with an `AbortController`, so their network/server work can still
+  complete in the background. This batch only changes board-load ordering; it
+  does not add response caching or alter the legacy vanilla frontend.
 
 ## Verified without findings
 

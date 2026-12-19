@@ -11,6 +11,7 @@ const webRoot = fileURLToPath(new URL('..', import.meta.url))
 let server
 let CardsBoard
 let useCardsStore
+let useAuthStore
 let createApiClient
 
 before(async () => {
@@ -26,6 +27,7 @@ before(async () => {
     '/src/components/CardsBoard.vue',
   ))
   ;({ useCardsStore } = await server.ssrLoadModule('/src/stores/cards.ts'))
+  ;({ useAuthStore } = await server.ssrLoadModule('/src/stores/auth.ts'))
   ;({ createApiClient } = await server.ssrLoadModule('/src/api/client.ts'))
 })
 
@@ -98,6 +100,16 @@ function jsonResponse(body, status = 200) {
     status,
     headers: { 'content-type': 'application/json' },
   })
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 function useFreshStore() {
@@ -292,6 +304,140 @@ test('switching from My Cards back to All Cards requests the unfiltered board', 
   assert.equal(requests[1].url, 'http://cards.test/cards')
   assert.equal(store.myCardsEnabled, false)
   assert.equal(store.filterNotice, '')
+})
+
+test('an older board response is ignored while a newer filter request is pending', async () => {
+  const responses = [deferred(), deferred()]
+  const requests = []
+  let call = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: (url) => {
+      requests.push(String(url))
+      return responses[call++].promise
+    },
+  })
+  const store = useFreshStore()
+  store.setCurrentUserId(7)
+
+  const allLoad = store.loadBoard(client)
+  const mineLoad = store.setMyCardsEnabled(true, client)
+  assert.equal(store.myCardsEnabled, true)
+  assert.equal(store.loadState, 'loading')
+  assert.deepEqual(requests, [
+    'http://cards.test/cards',
+    'http://cards.test/cards?assignee=7',
+  ])
+
+  responses[0].resolve(jsonResponse([card(1, 'spec', 'Stale All Cards')]))
+  await allLoad
+  assert.equal(store.loadState, 'loading')
+  assert.deepEqual(store.cards, [])
+  assert.equal(store.errorMessage, '')
+
+  responses[1].resolve(jsonResponse([card(3, 'spec', 'Newest My Cards')]))
+  await mineLoad
+  assert.equal(store.loadState, 'ready')
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [3],
+  )
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #7.',
+  )
+})
+
+test('a late filtered response or error cannot overwrite newer All Cards state', async () => {
+  for (const staleOutcome of ['success', 'error']) {
+    const responses = [deferred(), deferred()]
+    let call = 0
+    const client = createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: () => responses[call++].promise,
+    })
+    const store = useFreshStore()
+    store.setCurrentUserId(7)
+
+    const mineLoad = store.setMyCardsEnabled(true, client)
+    const allLoad = store.setMyCardsEnabled(false, client)
+    assert.equal(store.myCardsEnabled, false)
+
+    responses[1].resolve(jsonResponse([card(1, 'spec', 'Newest All Cards')]))
+    await allLoad
+    assert.equal(store.loadState, 'ready')
+
+    if (staleOutcome === 'success') {
+      responses[0].resolve(jsonResponse([card(3, 'spec', 'Late My Cards')]))
+    } else {
+      responses[0].resolve(jsonResponse({ detail: 'Stale failure' }, 500))
+    }
+    await Promise.all([mineLoad, allLoad])
+
+    assert.equal(store.loadState, 'ready')
+    assert.equal(store.errorMessage, '')
+    assert.deepEqual(
+      store.cards.map((item) => item.id),
+      [1],
+    )
+    assert.equal(store.myCardsEnabled, false)
+    assert.equal(store.filterNotice, '')
+  }
+})
+
+test('a stale board error from the previous session cannot alter the newer session board', async () => {
+  const store = useFreshStore()
+  const auth = useAuthStore()
+  const responses = [deferred(), deferred()]
+  const requests = []
+  let call = 0
+  const client = createApiClient({
+    baseUrl: 'http://cards.test',
+    fetchImpl: (url) => {
+      requests.push(String(url))
+      return responses[call++].promise
+    },
+  })
+
+  auth.setSession(
+    { token: 'old-session-token', username: 'alice', role: 'member', id: 7 },
+    null,
+  )
+  store.setCurrentUserId(7)
+  const oldLoad = store.loadBoard(client)
+
+  auth.setSession(
+    { token: 'new-session-token', username: 'bob', role: 'admin', id: 8 },
+    null,
+  )
+  assert.deepEqual(store.cards, [])
+  assert.equal(store.loadState, 'idle')
+  store.setCurrentUserId(8)
+  const newLoad = store.setMyCardsEnabled(true, client)
+
+  responses[1].resolve(
+    jsonResponse([card(6, 'spec', 'New session My Cards')]),
+  )
+  await newLoad
+  assert.equal(store.loadState, 'ready')
+
+  responses[0].resolve(jsonResponse({ detail: 'Old session failed' }, 500))
+  await oldLoad
+
+  assert.equal(store.loadState, 'ready')
+  assert.equal(store.errorMessage, '')
+  assert.deepEqual(
+    store.cards.map((item) => item.id),
+    [6],
+  )
+  assert.equal(
+    store.filterNotice,
+    'My Cards: showing 1 assigned card(s) for account #8.',
+  )
+  assert.deepEqual(requests, [
+    'http://cards.test/cards',
+    'http://cards.test/cards?assignee=8',
+  ])
 })
 
 test('My Cards stays disabled and truthfully reverts when identity is unavailable', async () => {

@@ -1249,7 +1249,7 @@ test('a stale login response cannot restore a session after logout', async () =>
   assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
 })
 
-test('fresh login hydration re-syncs cardsStore role and identity after session reset', async () => {
+test('fresh login hydration re-syncs cardsStore role and identity', async () => {
   const storage = memoryStorage()
   const restoreStorage = installGlobalSessionStorage(storage)
   const originalFetch = globalThis.fetch
@@ -1289,17 +1289,106 @@ test('fresh login hydration re-syncs cardsStore role and identity after session 
         },
       })
 
+      const epochBeforeHydration = auth.sessionEpoch
       const hydrated = await auth.hydrateIdentity(meClient, storage)
       await nextTick()
 
       assert.equal(hydrated?.id, id)
       assert.equal(auth.currentRole, role)
       assert.equal(auth.currentUserId, id)
+      assert.equal(auth.sessionEpoch, epochBeforeHydration)
       assert.equal(cardsStore.currentRole, role)
       assert.equal(cardsStore.currentUserId, id)
 
       app.unmount()
     }
+  } finally {
+    globalThis.fetch = originalFetch
+    restoreStorage()
+  }
+})
+
+test('fresh login hydration keeps one in-flight board load and its session epoch', async () => {
+  const storage = memoryStorage()
+  const restoreStorage = installGlobalSessionStorage(storage)
+  const originalFetch = globalThis.fetch
+  const boardStarted = deferred()
+  const boardResponse = deferred()
+  const boardRequests = []
+
+  globalThis.fetch = (url, init) => {
+    const target = String(url)
+    const method = init?.method ?? 'GET'
+    if (target.endsWith('/cards') && method === 'GET') {
+      boardRequests.push({ target, init })
+      boardStarted.resolve()
+      return boardResponse.promise
+    }
+    throw new Error(`unexpected fetch ${method} ${target}`)
+  }
+
+  try {
+    const auth = useFreshAuth()
+    const cardsStore = useCardsStore()
+    auth.setSession(
+      { token: 'fresh-login-token', username: 'member', role: 'member' },
+      storage,
+    )
+    const epochAfterLogin = auth.sessionEpoch
+
+    const renderer = createDomlessRenderer()
+    const app = renderer.createApp({ ...CardsBoard, render: () => null })
+    app.provide(ssrContextKey, { modules: new Set() })
+    const root = { children: [], parent: null }
+    app.mount(root)
+    await boardStarted.promise
+
+    assert.equal(boardRequests.length, 1)
+    assert.equal(
+      boardRequests[0].init.headers.Authorization,
+      'Bearer fresh-login-token',
+    )
+    assert.equal(cardsStore.loadState, 'loading')
+
+    const meStarted = deferred()
+    const meResponse = deferred()
+    const meClient = createApiClient({
+      baseUrl: 'http://cards.test',
+      fetchImpl: (url) => {
+        if (String(url).endsWith('/auth/me')) {
+          meStarted.resolve()
+          return meResponse.promise
+        }
+        throw new Error(`unexpected ${url}`)
+      },
+    })
+    const pendingHydration = auth.hydrateIdentity(meClient, storage)
+    await meStarted.promise
+    meResponse.resolve(
+      jsonResponse({ id: 2, username: 'member', role: 'member' }),
+    )
+    await pendingHydration
+    await nextTick()
+
+    // Same-token identity hydration must not reset or invalidate the board.
+    assert.equal(auth.sessionEpoch, epochAfterLogin)
+    assert.equal(auth.currentUserId, 2)
+    assert.equal(cardsStore.loadState, 'loading')
+    assert.equal(cardsStore.currentUserId, 2)
+    assert.equal(cardsStore.currentRole, 'member')
+    assert.equal(boardRequests.length, 1)
+
+    boardResponse.resolve(jsonResponse([card(1, 'spec', 'Fresh card')]))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assert.equal(boardRequests.length, 1)
+    assert.equal(cardsStore.loadState, 'ready')
+    assert.deepEqual(
+      cardsStore.cards.map((item) => item.id),
+      [1],
+    )
+    assert.equal(cardsStore.errorMessage, '')
+    app.unmount()
   } finally {
     globalThis.fetch = originalFetch
     restoreStorage()
