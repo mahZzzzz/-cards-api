@@ -140,10 +140,6 @@ test('editing a card trims input, preserves Persian text and keeps validation lo
 test('status transitions advance member cards and keep the filtered board consistent', async ({
   page,
 }) => {
-  test.fail(
-    true,
-    'B2.6b: fresh UI login resets cardsStore.currentRole after /auth/me hydration, so Next Stage is refused locally.',
-  )
   await signIn(page, USERS.member)
   const dialog = await openCardDetails(page, 2)
 
@@ -211,6 +207,22 @@ test('agent role hides forbidden approval moves and delete controls', async ({
   const reviewDialog = await openCardDetails(page, 4)
   await expect(reviewDialog.getByRole('button', { name: 'Next Stage' })).toHaveCount(0)
   await reviewDialog.getByRole('button', { name: 'Close' }).click()
+})
+
+test('agent allowed transitions work after a fresh login', async ({ page }) => {
+  await signIn(page, USERS.agent)
+
+  const readyDialog = await openCardDetails(page, 2)
+  await expect(readyDialog.getByRole('button', { name: 'Next Stage' })).toBeVisible()
+  await readyDialog.getByRole('button', { name: 'Next Stage' }).click()
+  await expect(
+    readyDialog.locator('.card-detail-row').filter({ hasText: 'Status' }),
+  ).toContainText('in progress')
+  const state = await getMockState()
+  const patch = state.requests.find(
+    (request) => request.method === 'PATCH' && request.path === '/cards/2',
+  )
+  expect(patch?.body).toEqual({ status: 'in_progress' })
 })
 
 test('agent allowed transitions work after a restored-session reload', async ({
@@ -427,13 +439,9 @@ test('member and agent users do not see Delete in card details', async ({
   await expect(dialog.getByRole('button', { name: 'Delete' })).toHaveCount(0)
 })
 
-test('fresh UI login admin deletion is blocked by the role-reset defect', async ({
+test('fresh UI login admin deletion confirms and updates the board', async ({
   page,
 }) => {
-  test.fail(
-    true,
-    'B2.6b: admin Delete is visible but cardsStore.currentRole is null after fresh login, so the store refuses locally.',
-  )
   await signIn(page, USERS.admin)
   const dialog = await openCardDetails(page, 1)
   await expect(dialog.getByRole('button', { name: 'Delete' })).toBeVisible()
@@ -445,7 +453,16 @@ test('fresh UI login admin deletion is blocked by the role-reset defect', async 
     await confirmDialog.accept()
   })
   await dialog.getByRole('button', { name: 'Delete' }).click()
-  await expect(dialog).toHaveCount(0, { timeout: 1500 })
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('[data-card-id="1"]')).toHaveCount(0)
+  const state = await getMockState()
+  expect(state.cards.some((card) => card.id === 1)).toBe(false)
+  expect(
+    state.requests.some(
+      (request) =>
+        request.method === 'DELETE' && request.path === '/cards/1',
+    ),
+  ).toBe(true)
 })
 
 test('admin deletion requires confirmation and updates the board after session restore', async ({

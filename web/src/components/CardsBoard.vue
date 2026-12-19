@@ -73,9 +73,13 @@ watch(createOpen, (open, wasOpen) => {
   }
 })
 
+// The auth session is the single source of truth for identity. Re-sync the
+// cards-store mirror whenever the session epoch changes too: bindAuthSessionReset
+// clears the mirror synchronously on login hydration/user switches, even when
+// the deduplicated role or user id value itself did not change.
 watch(
-  effectiveUserId,
-  (userId) => {
+  [effectiveUserId, () => authStore.sessionEpoch],
+  ([userId]) => {
     const wasFiltered = cardsStore.myCardsEnabled
     const previousUserId = cardsStore.currentUserId
     cardsStore.setCurrentUserId(userId)
@@ -92,8 +96,8 @@ watch(
 )
 
 watch(
-  effectiveRole,
-  (role) => {
+  [effectiveRole, () => authStore.sessionEpoch],
+  ([role]) => {
     cardsStore.setCurrentRole(role)
   },
   { immediate: true },

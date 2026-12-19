@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createPinia, setActivePinia } from 'pinia'
-import { createSSRApp } from 'vue'
+import { createSSRApp, createRenderer, nextTick, ssrContextKey } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -116,6 +116,64 @@ function deferred() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+function createDomlessRenderer() {
+  const nodeOps = {
+    patchProp() {},
+    insert(child, parent) {
+      child.parent = parent
+      if (parent) {
+        parent.children.push(child)
+      }
+    },
+    remove(child) {
+      const parent = child.parent
+      if (!parent) {
+        return
+      }
+      const index = parent.children.indexOf(child)
+      if (index !== -1) {
+        parent.children.splice(index, 1)
+      }
+      child.parent = null
+    },
+    createElement(type) {
+      return { type, children: [], parent: null }
+    },
+    createText(text) {
+      return { text, parent: null }
+    },
+    createComment(text) {
+      return { comment: text, parent: null }
+    },
+    setText(node, text) {
+      node.text = text
+    },
+    setElementText(node, text) {
+      node.text = text
+    },
+    parentNode(node) {
+      return node.parent
+    },
+    nextSibling(node) {
+      if (!node.parent) {
+        return null
+      }
+      const siblings = node.parent.children
+      const index = siblings.indexOf(node)
+      return siblings[index + 1] ?? null
+    },
+    querySelector() {
+      return null
+    },
+    setScopeId() {},
+    insertStaticContent() {
+      return [null, null]
+    },
+  }
+
+  return createRenderer(nodeOps)
 }
 
 function useFreshAuth() {
@@ -892,6 +950,63 @@ test('a stale login response cannot restore a session after logout', async () =>
   assert.equal(auth.isAuthenticated, false)
   assert.equal(auth.loginState, 'idle')
   assert.equal(storage.getItem(sessionLogic.SESSION_STORAGE_KEY), null)
+})
+
+test('fresh login hydration re-syncs cardsStore role and identity after session reset', async () => {
+  const storage = memoryStorage()
+  const restoreStorage = installGlobalSessionStorage(storage)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => jsonResponse([])
+
+  try {
+    for (const [role, id] of [
+      ['member', 2],
+      ['admin', 1],
+      ['agent', 3],
+    ]) {
+      const auth = useFreshAuth()
+      const cardsStore = useCardsStore()
+      const loginSession = {
+        token: `login-${role}`,
+        username: role,
+        role,
+      }
+      auth.setSession(loginSession, storage)
+
+      const renderer = createDomlessRenderer()
+      const app = renderer.createApp({ ...CardsBoard, render: () => null })
+      app.provide(ssrContextKey, { modules: new Set() })
+      const root = { children: [], parent: null }
+      app.mount(root)
+      await nextTick()
+      assert.equal(cardsStore.currentRole, role)
+      assert.equal(cardsStore.currentUserId, null)
+
+      const meClient = createApiClient({
+        baseUrl: 'http://cards.test',
+        fetchImpl: async (url) => {
+          if (String(url).endsWith('/auth/me')) {
+            return jsonResponse({ id, username: role, role })
+          }
+          throw new Error(`unexpected ${url}`)
+        },
+      })
+
+      const hydrated = await auth.hydrateIdentity(meClient, storage)
+      await nextTick()
+
+      assert.equal(hydrated?.id, id)
+      assert.equal(auth.currentRole, role)
+      assert.equal(auth.currentUserId, id)
+      assert.equal(cardsStore.currentRole, role)
+      assert.equal(cardsStore.currentUserId, id)
+
+      app.unmount()
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    restoreStorage()
+  }
 })
 
 test('a stale /auth/me response cannot overwrite a logout during hydration', async () => {

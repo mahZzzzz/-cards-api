@@ -5,6 +5,10 @@ No application, backend, database, migration, `.env`, generated schema or
 legacy frontend files were changed, so the findings below are documented for
 B2.6b rather than fixed here.
 
+> **Status update:** B2.6b-1 fixed finding 1 (fresh-login role
+> synchronization) and its two `test.fail` browser tests now pass normally.
+> Findings 2–5 remain open for later batches.
+
 ## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
 
 **Observed behavior**
@@ -38,12 +42,15 @@ B2.6b rather than fixed here.
 **Acceptance tests**
 
 - `e2e/board.spec.ts`: "status transitions advance member cards..." and
-  "fresh UI login admin deletion is blocked by the role-reset defect" are
-  marked `test.fail` with this B2.6b reference. The restored-session variants
-  pass and confirm the underlying PATCH/DELETE flows.
-- Likely fix area: make fresh-login `signIn` atomic before mounting the
-  authenticated shell, or re-apply role after a session reset / make the role
-  watcher independent of deduplicated computed values.
+  "fresh UI login admin deletion confirms and updates the board" were
+  previously marked `test.fail` with this B2.6b reference and now run as
+  ordinary passing tests. The restored-session variants also pass and confirm
+  the underlying PATCH/DELETE flows.
+- **Resolution (B2.6b-1):** `CardsBoard` now re-synchronizes the cards-store
+  identity mirror whenever the auth `sessionEpoch` changes, so the synchronous
+  session reset during `/auth/me` hydration cannot leave `currentRole` or
+  `currentUserId` stale/null when the deduplicated role/id string is unchanged.
+  The auth store session remains the single source of truth.
 
 ## 2. Duplicate mutations after a lost response (medium)
 
