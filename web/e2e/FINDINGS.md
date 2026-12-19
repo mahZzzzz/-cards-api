@@ -9,7 +9,8 @@ B2.6b rather than fixed here.
 > synchronization) and its two `test.fail` browser tests now pass normally.
 > B2.6b-2 added a client-side ambiguity safeguard for finding 2 (see its
 > resolution below). B2.6b-3 fixed finding 3 (immediate local logout with safe
-> session invalidation). Findings 4–5 remain open for later batches.
+> session invalidation). B2.6b-4 fixed finding 4 (expired-session alert focus
+> and announcement). Finding 5 remains open for a later batch.
 
 ## 1. Fresh UI login clears `cardsStore.currentRole` after `/auth/me` hydration (high)
 
@@ -158,6 +159,23 @@ B2.6b rather than fixed here.
   focus goes to the Username input rather than the banner. Invalid-credential
   errors submitted while the form is already mounted do focus the error.
 - Covered by `e2e/auth.spec.ts` ("session expiry on a 401...").
+- **Resolution (B2.6b-4):** `LoginForm` now checks the current error message in
+  `onMounted`. When an expired-session alert is already present (the usual
+  authenticated-shell → login-screen transition), it focuses the existing
+  `#login-error` element (`role="alert"`, `aria-live="assertive"`,
+  `tabindex="-1"`) instead of the Username input, so the exact legacy message
+  "Your session expired. Please sign in again." is announced and focused with
+  no competing username autofocus. Ordinary signed-out mounts, fresh-login
+  mounts and ordinary logout still focus Username; invalid-credential errors
+  submitted while the form is already mounted continue to focus the alert
+  through the existing watcher. Keyboard users can Shift+Tab from the alert
+  back to the Sign In button/password field; the form controls' Tab order is
+  unchanged. Centralized 401/403 semantics, immediate local logout,
+  `sessionStorage` handling and session isolation are unchanged. Coverage:
+  `scripts/auth-ui.test.mjs` and `e2e/auth.spec.ts`.
+- **Remaining limitation:** this is client focus management for the single
+  expiry alert; it does not add a broader screen-reader announcement system or
+  change the legacy vanilla frontend.
 
 ## 5. Fresh login triggers duplicate board loads (low, related to finding 1)
 

@@ -421,6 +421,28 @@ test('centralized 401 clears the expired session and exposes the legacy message'
   }
 })
 
+test('expired-session login form exposes the legacy alert as a focus target', async () => {
+  const auth = useFreshAuth()
+  auth.expiredMessage = sessionLogic.SESSION_EXPIRED_MESSAGE
+
+  const html = await renderToString(createSSRApp(LoginForm))
+
+  assert.ok(html.includes('Your session expired. Please sign in again.'))
+  assert.match(html, /id="login-error"[^>]*role="alert"/)
+  assert.match(html, /id="login-error"[^>]*aria-live="assertive"/)
+  assert.match(html, /id="login-error"[^>]*tabindex="-1"/)
+  assert.ok(html.includes('aria-describedby="login-error"'))
+  assert.equal(
+    auth.sessionExpiredMessage,
+    'Your session expired. Please sign in again.',
+  )
+
+  auth.dismissSessionExpiredMessage()
+  const freshHtml = await renderToString(createSSRApp(LoginForm))
+  assert.ok(!freshHtml.includes('id="login-error"'))
+  assert.ok(!freshHtml.includes('aria-describedby="login-error"'))
+})
+
 test('a stale 401 from an earlier token cannot expire a newer session', async () => {
   const storage = memoryStorage()
   const restoreStorage = installGlobalSessionStorage(storage)

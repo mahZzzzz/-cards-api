@@ -23,7 +23,14 @@ watch(errorMessage, (message) => {
 })
 
 onMounted(() => {
-  usernameInput.value?.focus()
+  // A session-expiry (or retained login error) alert is already present on
+  // mount: focus and announce it instead of the username input so the two
+  // initial focus targets never conflict.
+  if (errorMessage.value) {
+    errorMessageRef.value?.focus()
+  } else {
+    usernameInput.value?.focus()
+  }
 })
 
 async function onSubmit() {

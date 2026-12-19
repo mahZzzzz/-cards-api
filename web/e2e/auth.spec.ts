@@ -150,6 +150,9 @@ test('logout clears session-scoped state and allows a different user to sign in'
   await page.locator('#logout-btn').click()
   await expect(page.locator('#login-form')).toBeVisible()
   await expect(page.getByTestId('session-identity')).toHaveCount(0)
+  await expect(page.locator('#login-error')).toHaveCount(0)
+  // Ordinary logout has no alert, so the username keeps the initial focus.
+  await expect(page.getByLabel('Username')).toBeFocused()
   expect(
     await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
   ).toBeNull()
@@ -249,20 +252,39 @@ test('session expiry on a 401 returns to login with the expired-session message 
   await signIn(page, USERS.member)
   await expireAllTokens()
 
-  // Any authenticated request now receives 401; use My Cards refresh.
-  await page.getByLabel('My Cards').check()
+  // Any authenticated request now receives 401; use the My Cards refresh.
+  // click() rather than check(): the 401 unmounts the board before the
+  // checkbox can remain checked.
+  await page.getByLabel('My Cards').click()
 
   await expect(page.locator('#login-form')).toBeVisible()
   const expired = page.locator('#login-error')
   await expect(expired).toHaveText(
     'Your session expired. Please sign in again.',
   )
-  // The alert is announced by role=alert; on mount focus goes to Username.
-  await expect(page.getByLabel('Username')).toBeFocused()
+  await expect(expired).toHaveAttribute('role', 'alert')
+  await expect(expired).toHaveAttribute('aria-live', 'assertive')
+  await expect(expired).toHaveAttribute('tabindex', '-1')
+  // The expiry alert takes initial focus instead of the username input.
+  await expect(expired).toBeFocused()
+  await expect(page.getByLabel('Username')).not.toBeFocused()
   await expect(page.getByTestId('session-identity')).toHaveCount(0)
   expect(
     await page.evaluate(() => sessionStorage.getItem('cardsBoardSession')),
   ).toBeNull()
+
+  // Keyboard users can move from the alert back into the login form.
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('#login-submit-btn')).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByLabel('Password')).toBeFocused()
+  await page.getByLabel('Username').fill('member')
+  await page.getByLabel('Password').fill('member-pass')
+  await page.locator('#login-submit-btn').click()
+  await expect(page.getByTestId('session-identity')).toHaveText(
+    'Signed in as member (member)',
+  )
+  await expect(page.locator('#login-error')).toHaveCount(0)
 })
 
 test('403 on board load is shown as a permission error without logging out', async ({
