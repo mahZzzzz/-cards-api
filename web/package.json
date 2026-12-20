@@ -11,6 +11,7 @@
     "test:browser": "playwright test",
     "test:integration:smoke": "node scripts/integration/run-isolated-smoke.mjs",
     "test:integration:production": "node scripts/integration/run-production-build-smoke.mjs",
+    "manual:ui": "node scripts/manual/run-manual-environment.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "openapi:export": "python scripts/export_openapi.py",
     "openapi:types": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",

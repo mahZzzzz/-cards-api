@@ -21,6 +21,7 @@ npm run build
 npm run test:browser
 npm run test:integration:smoke
 npm run test:integration:production
+npm run manual:ui
 npm run openapi:generate
 ```
 
@@ -100,6 +101,18 @@ npm run openapi:generate
   jobs (`test`, `frontend-test`, `web-build`, `web-browser-test`,
   `dependency-audit`); see `CUTOVER_READINESS.md` for the exact scope. The
   local-only smoke suites do not replace staging acceptance.
+- `npm run manual:ui` starts the human manual-testing environment (B2.6c-5b-1)
+  and keeps it running until the operator presses Ctrl+C. It reuses the
+  B2.6c-3a isolation model (new `cards-manual-ui-*` temporary directory outside
+  the repository, disposable `manual-cards.db`, disabled `python-dotenv`,
+  `APP_ENV=test`, explicit child `DATABASE_URL`, synthetic users/cards/comment,
+  disabled external AI/OCR settings) and serves the Vue app on
+  `http://127.0.0.1:5194` behind an API proxy to the isolated FastAPI app on
+  `http://127.0.0.1:5195` (never ports `8000`/`4173`/`5173`/`5180`/`5181`/
+  `5190`–`5193`). Startup prints the browser URL and synthetic credentials;
+  shutdown stops both processes, removes the temporary directory and verifies
+  the repository `cards.db` was untouched. Nothing starts it automatically and
+  CI does not run it. See `MANUAL_TESTING.md` for the manual checklist.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
