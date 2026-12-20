@@ -91,6 +91,15 @@ npm run openapi:generate
   server block), has no `client_max_body_size 12m` limit or upstream keepalive,
   and simplifies nginx error bodies/path normalization. Staging verification of
   the real template remains required.
+- The isolated integration smoke suites (`npm run test:integration:smoke` and
+  `npm run test:integration:production`) are local-only audit/developer
+  verification and are not run by `.github/workflows/tests.yml`. Hosted CI
+  (workflow `Cards API Tests`, run #73,
+  `https://github.com/mahZzzzz/-cards-api/actions/runs/50621881777`) passed for
+  branch `feature/vue3-typescript-frontend` at commit `38ba12a` with all five
+  jobs (`test`, `frontend-test`, `web-build`, `web-browser-test`,
+  `dependency-audit`); see `CUTOVER_READINESS.md` for the exact scope. The
+  local-only smoke suites do not replace staging acceptance.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
@@ -239,12 +248,14 @@ forwarded: `/` is the Vue `index.html`. In production FastAPI disables
 
 ### Remaining approval gates
 
-No production cutover has been performed. Before serving Vue in production,
-`CUTOVER_READINESS.md` still requires real-backend staging acceptance, staged
-verification of this serving/TLS/CSP/CORS configuration, a hosted CI run,
+No production cutover has been performed. Hosted CI passed for commit
+`38ba12a` (workflow `Cards API Tests`, run #73), but before serving Vue in
+production `CUTOVER_READINESS.md` still requires real-backend staging
+acceptance, staged verification of this serving/TLS/CSP/CORS configuration,
 cutover labels/root deployment documentation, parity decisions, and the
 rollback drill/residual-risk sign-off. Local mock-browser, configuration and
-disposable production-proxy smoke tests do not replace those gates.
+disposable production-proxy smoke tests do not replace those gates, and the
+isolated integration smoke commands are local-only and not part of hosted CI.
 
 ## API types and client
 
