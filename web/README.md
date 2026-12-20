@@ -19,6 +19,7 @@ npm test
 npm run typecheck
 npm run build
 npm run test:browser
+npm run test:integration:smoke
 npm run openapi:generate
 ```
 
@@ -50,6 +51,21 @@ npm run openapi:generate
   Board Assistant Confirm/Cancel, keyboard focus, Persian rendering, session
   expiry/switching, 403 handling and network failure behavior. Known findings
   from earlier batches are recorded in `e2e/FINDINGS.md`.
+- `npm run test:integration:smoke` runs the isolated real-FastAPI smoke suite in
+  `integration/` (B2.6c-3a). The orchestrator creates a brand-new temporary
+  directory outside the repository, disables `python-dotenv` before importing
+  backend modules, forces `APP_ENV=test` and `DATABASE_URL` to a synthetic
+  `smoke-cards.db` in that directory, seeds synthetic users/cards/one comment,
+  and starts the real FastAPI app on `http://127.0.0.1:5191` behind a dedicated
+  Vite proxy on `http://127.0.0.1:5190` (never ports `8000`/`5173`/`5180`/`5181`).
+  It does not load the repository `.env`, connect to PostgreSQL or any existing
+  database, and stops both processes and removes the temporary directory in
+  teardown. The suite covers real login/session hydration, Board/My Cards, card
+  creation, editing, status transition, assignment, comments, deletion
+  permissions, logout/session expiry and safe 401/403/404/409/422 contracts
+  with synthetic data. It does not exercise PRD/Assistant happy paths because
+  those require real PDF/OCR or LLM services; those remain staging-acceptance
+  items. The existing mock-browser suite (`npm run test:browser`) is unchanged.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
