@@ -64,6 +64,10 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Run Vue unit/UI tests
+        working-directory: web
+        run: npm test
+
       - name: Typecheck Vue workspace
         working-directory: web
         run: npm run typecheck
@@ -71,6 +75,32 @@ jobs:
       - name: Build Vue workspace
         working-directory: web
         run: npm run build
+
+  web-browser-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Vue browser acceptance tests
+        working-directory: web
+        run: npm run test:browser
 
   dependency-audit:
     runs-on: ubuntu-latest

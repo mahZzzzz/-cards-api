@@ -2,6 +2,7 @@
 
 **Audit date:** 2026-12-19
 **Baseline:** branch `feature/vue3-typescript-frontend`, HEAD `27d2619` (`fix(web): prevent duplicate and stale board loads (B2.6b-5)`), clean worktree before this document was added.
+**CI update (B2.6c-2a):** CI now runs the Vue unit/UI suite and Playwright browser acceptance suite with provisioned Chromium. The audit's CI findings below were updated where B2.6c-2a changed them; the hosted GitHub Actions run was still pending at the time of this update.
 **Scope:** audit and planning only. No frontend, backend, database, migration, `.env`, generated-schema, auth-contract or deployment files were changed. No live API, database, PDF/OCR or LLM calls were made. No commit, push or branch operation was performed.
 
 No dedicated B2.6c instructor prompt was found in the tracked repository. This assessment uses the task brief, `AGENTS.md`, repository documentation (`README.md`, `TEST_PLAN.md`, `web/README.md`, `web/e2e/FINDINGS.md`), the legacy frontend, the Vue workspace, backend contracts and the validation evidence below. If an instructor checklist becomes available, reconcile it against the parity matrix and cutover gates before cutover.
@@ -14,7 +15,7 @@ The Vue workspace covers the legacy user journeys and has strong isolated test c
 
 1. **No real-backend or staging acceptance evidence.** Browser tests run only against the in-memory mock API; passing them does not prove real FastAPI/SQLite/PostgreSQL integration, real auth sessions, real PRD processing or real Assistant behavior.
 2. **The production serving path is not defined or wired.** The backend does not serve frontend assets, the existing deployment documentation describes serving `frontend/`, and the Vue production build defaults to `http://127.0.0.1:8000` while backend CORS allows only three localhost origins.
-3. **CI does not run the Vue unit/UI suite or browser suite.** CI runs the legacy Node tests, Vue typecheck and Vue build, but not `npm test` or `npm run test:browser`; the browser suite also depends on an installed system Chrome/Edge channel.
+3. **CI coverage for the Vue suites is added but not yet verified on a hosted runner.** CI now runs `npm test`, typecheck, production build and the mock-API Playwright browser suite with provisioned Chromium (B2.6c-2a); a green GitHub Actions run remains to be confirmed after push, and browser tests still do not replace real-backend staging validation.
 4. **Cutover-facing labels and documentation are stale.** `App.vue` still says the vanilla frontend remains active, `web/README.md` still contains B2.0 statements that conflict with the current workspace, and the static-host/CSP/API-base/rollback runbook is missing.
 5. **Two user-facing parity decisions remain open:** the legacy API Online/Offline indicator has no Vue equivalent, and the duplicate-warning copy differs between legacy and Vue.
 
@@ -130,9 +131,10 @@ Status meanings:
 ### 5.4 Build reproducibility and CI coverage
 
 - `web/package.json` pins exact dependency versions and `web/package-lock.json` is present; CI installs with `npm ci` on Node 24. The local build passed and produced hashed assets.
-- CI (`.github/workflows/tests.yml`) runs Python tests, legacy `node --test scripts/frontend-logic.test.mjs`, and the `web` job's `npm ci`, `npm run typecheck` and `npm run build`.
-- CI **does not run** `npm test` (Vue unit/UI suite) or `npm run test:browser` (Playwright suite), and has no OpenAPI/schema freshness gate.
-- Playwright is configured with `channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome'` (`web/playwright.config.ts:15-18`). It expects an installed system Chrome (or Edge with `PLAYWRIGHT_CHANNEL=msedge`) and downloads no browser binary. CI portability therefore requires explicit browser provisioning/channel selection before the browser suite can be a reliable gate.
+- CI (`.github/workflows/tests.yml`) runs Python tests, legacy `node --test scripts/frontend-logic.test.mjs`, and a `web-build` job with `npm ci`, `npm test`, `npm run typecheck` and `npm run build`.
+- A separate `web-browser-test` CI job runs `npm ci`, `npx playwright install --with-deps chromium` and `npm run test:browser`, using only the disposable mock API and isolated Vite test server.
+- `web/playwright.config.ts` keeps the local Chrome channel default (`PLAYWRIGHT_CHANNEL=msedge` selects Edge) but omits the channel in CI so the installed bundled Chromium is used; `PLAYWRIGHT_CHANNEL` can override the channel in either environment. Local and CI browser-test commands are documented in `web/README.md`.
+- CI still has no OpenAPI/schema freshness gate.
 - `package.json` does not declare a Node `engines` constraint; Node 24 is currently enforced only by documentation and CI.
 
 ### 5.5 Documentation accuracy
@@ -140,9 +142,7 @@ Status meanings:
 `web/README.md` is stale for cutover purposes:
 
 - It says the vanilla frontend "remains the active application" (`lines 3-6`).
-- It says browser acceptance tests "will be added in a separate batch; no Playwright dependency is installed here" (`lines 99-101`), contradicted by `package.json` and `e2e/`.
-- It refers to "Known findings deferred to B2.6b" (`lines 40-41`) even though findings 1â€“5 are addressed.
-- It omits `npm test` from the primary command list and does not document cutover serving, API-base/CORS/CSP requirements, CI gaps or rollback.
+- B2.6c-2a updated the command list and browser-test documentation (including `npm test`, `npm run test:browser` and local/CI browser commands), but cutover serving, API-base/CORS/CSP requirements, CI gaps and rollback remain to be documented.
 
 ## 6. Findings, Residual Risks and Limitations
 
@@ -158,7 +158,7 @@ The B2.6a findings in `web/e2e/FINDINGS.md` are all addressed in B2.6b:
 | --- | --- | --- | --- | --- |
 | R1 | No real-backend/staging integration evidence; all browser tests use the mock API. | High â€” mocked contracts can hide proxy, DB, timing, auth-expiry, multipart or real error-contract differences. | `web/scripts/e2e/mock-api.mjs`, `web/README.md:29-41`, validation scope. | Complete real-backend staging acceptance (P0-1). |
 | R2 | No serving/deployment cutover path: static host, API base, CORS, CSP/TLS and SPA fallback are undefined or mismatched. | High â€” Vue could fail to load assets, fail all API calls via CORS, or be exposed without static security headers. | `app/main.py:96-98, 271-281`, `web/src/config/api.ts`, `README.md:95-99`, `App.vue`. | Define and verify deployment configuration (P0-2). |
-| R3 | Vue unit/UI and Playwright suites are not CI gates; browser tests rely on system Chrome/Edge. | Mediumâ€“High â€” regressions can merge undetected; browser suite portability is unproven in CI. | `.github/workflows/tests.yml:49-73`, `web/playwright.config.ts:15-18`. | Add CI coverage or explicitly gate release on a documented test job (P0-3). |
+| R3 | Vue unit/UI and Playwright suites were not CI gates and browser tests relied on system Chrome/Edge. | Addressed in CI config by B2.6c-2a, pending first hosted GitHub Actions run. | `.github/workflows/tests.yml`, `web/playwright.config.ts`, `web/README.md`. | Confirm the new `web-build` and `web-browser-test` jobs pass in CI (P0-3). |
 | R4 | Legacy `/health` API Online/Offline indicator is absent in Vue. | Medium (visible feature regression, not core workflow). | `frontend/index.html:89-91`, `frontend/app.js:783-807`; no Vue health consumer. | Restore indicator or record explicit product acceptance (P0-5). |
 | R5 | UI/docs still say Vue is a preview and vanilla is active; duplicate warning wording differs; README is stale. | Medium â€” confusing operator/user experience and inaccurate runbook. | `App.vue:25-28`, `web/index.html:6`, `web/README.md`, duplicate strings. | Update labels/title/docs or explicitly accept copy changes (P0-4/P0-5). |
 | R6 | No backend exactly-once/idempotency for Create Card, comments, Assistant Confirm or PRD POSTs. Client acknowledgement only warns after ambiguous failures; PATCH/DELETE are not covered by the gate. | Medium â€” a user who acknowledges and retries after a lost success response can duplicate data. | `web/e2e/FINDINGS.md:84-111`, `web/src/api/client.ts:100-110`. | Accept documented residual risk with support/monitoring plan, or schedule backend idempotency as a separate approved change. |
@@ -184,6 +184,7 @@ All P0 gates must pass in a staging/pre-production environment before changing p
 - [ ] **P0-3. Automated test gates in CI**
   - **Pass:** CI runs the Vue unit/UI suite (`npm test`), typecheck/build, and the browser acceptance suite in addition to existing Python and legacy Node tests. The browser job provisions/selects a supported browser channel deterministically and still points only at the mock API/isolated server. All suites pass repeatedly without relying on local machine state. (Recommended: add an OpenAPI/schema freshness check.)
   - **Fail:** Any Vue suite is absent from CI, browser tests are flaky/unprovisioned, or CI can reach a real backend/database.
+  - **Status (B2.6c-2a):** Implemented in `.github/workflows/tests.yml`: `web-build` runs `npm ci`, `npm test`, `npm run typecheck` and `npm run build`; `web-browser-test` installs Playwright Chromium with `npx playwright install --with-deps chromium` and runs `npm run test:browser` against the mock API only. Local equivalents pass; confirm the first hosted CI run before checking this gate.
 
 - [ ] **P0-4. Cutover labels, entry point and documentation**
   - **Pass:** `App.vue` no longer describes Vue as a preview or vanilla as active, the page title/branding is finalized, and `web/README.md` is updated (remove "no Playwright dependency", stale "deferred to B2.6b" text and active-vanilla claims; document `npm test`, `test:browser`, build, API-base/CORS/CSP, deployment artifact and rollback). Root deployment/runbook docs describe serving `web/dist` instead of `frontend/` during cutover. Legacy `frontend/` files remain intact for rollback.
@@ -229,8 +230,8 @@ Rollback is a **frontend serving switch**, not a database/application rollback.
 | Feature coverage vs legacy | Strong, with two explicit parity gaps/decisions: `/health` indicator and duplicate-warning punctuation; preview copy/title still stale. |
 | Auth, session, roles and permissions | Strong isolated coverage; earlier findings 1â€“5 fixed; real-backend/staging verification and residual-risk sign-off still required. |
 | API contract alignment | Committed OpenAPI/schema match current backend exactly; Vue wrappers align, but tested only against the mock API. |
-| Browser/unit validation | Strong local evidence: 163 Vue tests, 40 mock-browser tests, 63 legacy tests, typecheck and build pass. Not run in CI and not real-backend integration. |
-| Deployment/serving readiness | Not ready: no Vue static cutover path, API base/CORS/CSP/TLS and CI gates unresolved. |
+| Browser/unit validation | Strong local evidence: 163 Vue tests, 40 mock-browser tests, 63 legacy tests, typecheck and build pass. CI now runs Vue unit/UI, typecheck/build and provisioned-Chromium mock-browser tests (B2.6c-2a), pending first hosted run; not real-backend integration. |
+| Deployment/serving readiness | Not ready: no Vue static cutover path, API base/CORS/CSP/TLS unresolved; CI gates added pending hosted run. |
 | Rollback readiness | Viable in principle because legacy remains intact and no backend/DB change is required, but not yet drilled in staging. |
 | **Overall** | **NO-GO for production cutover at `27d2619`.** Proceed as **Conditional Go** only after all P0 gates and the P1 rollback drill/risk sign-off pass. |
 

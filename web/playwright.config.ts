@@ -2,6 +2,9 @@ import { defineConfig } from '@playwright/test'
 
 const webHost = process.env.CARDS_E2E_WEB_HOST || '127.0.0.1'
 const webPort = process.env.CARDS_E2E_WEB_PORT || '5180'
+// Locally use an installed Chrome/Edge channel unless overridden. In CI, use
+// Playwright's bundled Chromium installed by `playwright install chromium`.
+const channel = process.env.PLAYWRIGHT_CHANNEL || (process.env.CI ? undefined : 'chrome')
 
 export default defineConfig({
   testDir: './e2e',
@@ -12,9 +15,9 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL: `http://${webHost}:${webPort}`,
-    // Use an installed system Chrome/Edge channel unless overridden. Browser
-    // binaries are not downloaded by default for this isolated test suite.
-    channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome',
+    // Local runs default to an installed Chrome channel; CI uses bundled
+    // Chromium unless PLAYWRIGHT_CHANNEL explicitly selects another channel.
+    channel,
     trace: 'retain-on-failure',
   },
   webServer: [

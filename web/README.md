@@ -12,8 +12,10 @@ Run from `web/` with Node.js 24:
 ```bash
 npm ci
 npm run dev
+npm test
 npm run typecheck
 npm run build
+npm run test:browser
 npm run openapi:generate
 ```
 
@@ -30,15 +32,17 @@ npm run openapi:generate
   in `e2e/`. It starts a disposable in-memory mock API on
   `http://127.0.0.1:5181` and a Vite test server on `http://127.0.0.1:5180`
   whose `/auth`, `/cards`, `/health`, `/prd` and `/assistant` proxy points only
-  at that mock (never the real backend on port 8000). It uses the installed
-  Chrome channel by default (`PLAYWRIGHT_CHANNEL=msedge` selects Edge); no
-  browser binary is downloaded by the workspace scripts. The suite covers
-  login/logout, roles, Board, My Cards, Card Details, editing, status
-  transitions, assignment, comments, deletion, manual Create Card, PRD Preview
-  and duplicate warnings, Board Assistant Confirm/Cancel, keyboard focus,
-  Persian rendering, session expiry/switching, 403 handling and network
-  failure behavior. Known findings deferred to B2.6b are recorded in
-  `e2e/FINDINGS.md`.
+  at that mock (never the real backend on port 8000). Locally it uses the
+  installed Chrome channel by default (`PLAYWRIGHT_CHANNEL=msedge` selects
+  Edge). CI runs `npx playwright install --with-deps chromium` followed by
+  `npm run test:browser`, which uses that bundled Chromium because no channel
+  is selected outside the local-only default; `PLAYWRIGHT_CHANNEL` can override
+  the channel in either environment. The suite covers login/logout, roles,
+  Board, My Cards, Card Details, editing, status transitions, assignment,
+  comments, deletion, manual Create Card, PRD Preview and duplicate warnings,
+  Board Assistant Confirm/Cancel, keyboard focus, Persian rendering, session
+  expiry/switching, 403 handling and network failure behavior. Known findings
+  from earlier batches are recorded in `e2e/FINDINGS.md`.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
@@ -97,7 +101,7 @@ proxy (empty base URL); production builds default to
   only reflect the verified identity/role from the auth session.
 - **Build/dev isolation**: `web/` keeps its own package manager files,
   lockfile, TypeScript config and Vite dev/preview servers. Browser acceptance
-  tests are intentionally out of scope for B2.0 and will be added in a
-  separate batch; no Playwright dependency is installed here.
+  tests live in `e2e/` and run only against the disposable mock API, locally
+  via `npm run test:browser` and in CI against Playwright's installed Chromium.
 - **Data and secrets**: no database, migration, `.env`, or external AI API
   changes belong in this workspace.
