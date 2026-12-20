@@ -121,7 +121,7 @@ test('mapPrdPreview maps only the supported draft fields and ambiguities', () =>
   assert.deepEqual(model.drafts[0].dependencies, ['API'])
   assert.equal(
     model.drafts[0].duplicateNotice.message,
-    'Possible duplicate - review before adding',
+    'Possible duplicate — review before adding',
   )
   assert.deepEqual(model.drafts[0].duplicateNotice.matches, [
     { title: 'Existing card', score: '0.88' },
@@ -189,7 +189,10 @@ test('duplicateMatchesView keeps the legacy advisory wording and order', () => {
   ])
 
   assert.equal(view.message, PRD_DUPLICATE_MESSAGE)
-  assert.equal(view.message, 'Possible duplicate - review before adding')
+  assert.equal(
+    view.message,
+    'Possible duplicate \u2014 review before adding',
+  )
   assert.deepEqual(view.matches, [
     { title: 'First existing card', score: '0.90' },
     { title: 'Second existing card', score: '1.00' },

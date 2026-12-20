@@ -90,7 +90,7 @@ function draft(id, overrides = {}) {
 
 function duplicateNotice(title = 'Existing card', score = '0.90') {
   return {
-    message: 'Possible duplicate - review before adding',
+    message: 'Possible duplicate — review before adding',
     matches: [{ title, score }],
   }
 }
@@ -273,7 +273,7 @@ test('selection toggles preserve preview order and duplicate warnings', () => {
 
   prd.toggleDraftSelection(0)
   assert.deepEqual(prd.selectedDraftIds, [2])
-  assert.equal(prd.drafts[0].duplicateNotice.message, 'Possible duplicate - review before adding')
+  assert.equal(prd.drafts[0].duplicateNotice.message, 'Possible duplicate — review before adding')
 
   prd.toggleAllDraftsSelection()
   assert.deepEqual(prd.selectedDraftIds, [0, 1, 2])
@@ -732,7 +732,7 @@ test('renders Persian, ZWNJ, duplicate hints and hostile text as escaped text', 
   assert.ok(html.includes('id="prd-results"'))
   assert.match(html, /<h3[^>]*>\s*Suggested Cards\s*<\/h3>/)
   assert.ok(html.includes('role="note"'))
-  assert.ok(html.includes('Possible duplicate - review before adding'))
+  assert.ok(html.includes('Possible duplicate — review before adding'))
   assert.ok(html.includes('— similarity 0.90'))
   assert.ok(html.includes('عنوان فارسی\u200c'))
   assert.ok(html.includes('بخش\u200cاول'))

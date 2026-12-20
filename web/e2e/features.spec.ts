@@ -95,7 +95,7 @@ test('PRD preview shows Persian drafts, advisory duplicate warnings and confirms
   await expect(persianDraft.locator('h4')).toHaveAttribute('dir', 'auto')
   const duplicateNotice = persianDraft.locator('.prd-duplicate-notice')
   await expect(duplicateNotice).toContainText(
-    'Possible duplicate - review before adding',
+    'Possible duplicate — review before adding',
   )
   await expect(duplicateNotice).toContainText('کارت موجود')
   await expect(duplicateNotice).toContainText('similarity 0.87')

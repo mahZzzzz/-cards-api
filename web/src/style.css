@@ -28,6 +28,18 @@ body {
   color: #475569;
 }
 
+.api-status {
+  margin: 0.5rem 0;
+}
+
+.api-status-online {
+  color: #16a34a;
+}
+
+.api-status-offline {
+  color: #dc2626;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

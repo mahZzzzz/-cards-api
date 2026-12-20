@@ -3,11 +3,11 @@ import type { PreviewPrdResponse, PrdDraftCard } from '../api/prd'
 import { CARD_DESCRIPTION_MAX_LENGTH } from '../board/cardDetails.ts'
 
 /**
- * The legacy `frontend/ui-logic.js` advisory wording. It is deliberately a
- * plain ASCII hyphen so the Vue preview matches the existing frontend exactly.
+ * The legacy `frontend/ui-logic.js` advisory wording, including its em dash.
+ * The warning stays advisory only and never changes selection or creation.
  */
 export const PRD_DUPLICATE_MESSAGE =
-  'Possible duplicate - review before adding'
+  'Possible duplicate — review before adding'
 export const PRD_FILE_REQUIRED_MESSAGE = 'Please select a PDF file.'
 export const PRD_SELECTION_REQUIRED_MESSAGE = 'Please select at least one card.'
 export const PRD_CREATE_AMBIGUOUS_MESSAGE =
