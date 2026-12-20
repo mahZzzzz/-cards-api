@@ -241,3 +241,45 @@ B2.6b rather than fixed here.
   comment endpoints and refreshes the active board.
 - 403 handling on board load and card mutations keeps the session; 401 expiry
   returns to login with cleared storage.
+
+## 6. B2.6c-5a pre-staging accessibility, RTL and responsive audit
+
+This pass audited the Vue login, authenticated header, Board, My Cards, Card
+Details, Create Card, PRD Preview, Board Assistant, confirmation dialogs and
+error/status surfaces for keyboard navigation, visible focus, accessible names,
+dialog focus trapping/restoration, Escape/backdrop behavior, screen-reader
+announcements, Persian/RTL content, long-text wrapping and desktop/tablet/mobile
+layouts. No backend, database, migration, generated schema, `.env`, legacy
+`frontend/`, or production hosting file was changed. No live LLM, embedding,
+PDF, OCR or external network service was used; browser checks ran against the
+isolated mock API and Vite test server.
+
+### Confirmed defects fixed
+
+| Area | Confirmed defect | Fix and regression coverage |
+| --- | --- | --- |
+| Responsive dialog actions | At 320px the Card Details action row did not wrap; the first `Edit` button rendered outside the dialog/viewport (`left=-40`). | `.modal-actions` now wraps. `e2e/accessibility.spec.ts` checks all Card Details actions remain within the dialog at 320px. |
+| Long unbroken text | Long unbroken card and PRD text expanded Board cards and PRD drafts beyond the viewport (for example, a 375px page reached `scrollWidth=5576`; card title/description overflowed a 136px card). | Added `min-width: 0` and `overflow-wrap: anywhere` to affected card, detail/comment, PRD, assistant and status/error containers. The regression test verifies 320px card/PRD/duplicate/ambiguity text wraps without document overflow. |
+| PRD file input | At 320px `#prd-file` overflowed its form (`right=307` vs form `right=266`). | Bounded the file input with `box-sizing: border-box`, `max-width: 100%` and `min-width: 0`; the 320px test checks its bounds against the form. |
+| Card Details edit focus | Opening Edit left focus on `<body>`; Cancel/Save also lost focus instead of returning to a useful control. | `CardDetailsModal.vue` focuses `#edit-card-title` on Edit open and restores focus to the Edit button on Cancel/Save; validation/mutation/comment errors receive focus. Covered in `accessibility.spec.ts`. |
+| Card Details in-flight mutation | Disabling the focused save/action control dropped focus to `<body>`, and Escape/Close/backdrop were not blocked while a Card Details mutation was in flight. | The dialog retains focus while saving/comment-saving, Close/Escape/backdrop are blocked during in-flight work, and successful actions restore the remembered action (or Close). The delayed PATCH regression test checks focus retention, blocked Escape and post-save focus. |
+| Delete success focus | Admin Delete success unmounted the dialog and left focus on `<body>` because the store closed details internally and removed the card trigger. | `CardsBoard.vue` restores focus from a `detailsOpen` watcher, falling back to the stable Create Card button when the trigger/card no longer exists. Covered by the admin delete test. |
+| Assistant Confirm success | Confirm success removed the proposal and left focus on `<body>`. | `BoardAssistant.vue` returns focus to `#assistant-input` after a successful confirmation; the regression test checks focus and status direction. |
+| PRD add success | Adding selected drafts removed the result controls and left focus on `<body>`. | `PrdUploadPanel.vue` focuses the status message after creation success (with `tabindex="-1"` while focusable); the regression test verifies the success status receives focus. |
+| PRD checkbox names | Every draft checkbox was announced as only `"Select this card"`, making drafts indistinguishable to screen readers. | Added a visually hidden `: <draft title>` suffix to each checkbox label while preserving the visible label. The test asserts the accessible name includes the Persian draft title. |
+| Dynamic direction/status | Several dynamic status/error surfaces lacked automatic direction, and long status text could overflow. | Added `dir="auto"` to Board success/error, Card Details details/comments/mutation/comment errors, Create Card mutation error, Login error, and PRD/Assistant status text, plus wrapping rules. |
+| Focus indicator consistency | Native controls (`#login-submit-btn`, PRD file/OCR/generate, Assistant input/send) used browser-default outlines while custom controls used the 2px `#4f46e5` outline. | Added a shared `:focus-visible` rule for those controls and focusable status/error elements. The keyboard focus-indicator test verifies the computed outline. |
+
+### Remaining manual accessibility/RTL/responsive checklist (P0-5 stays open)
+
+Automated browser checks are not a complete WCAG audit. Before cutover, run
+the following against the deployed staging build (real reverse proxy/TLS/CSP,
+real FastAPI and isolated staging data, plus approved PRD/Assistant fixtures):
+
+- [ ] **Keyboard-only pass (Chrome, Edge, Firefox, Safari):** Tab/Shift+Tab order through login, header, Board, My Cards, Create Card, Card Details (details/edit/assignment/comments/actions), PRD Preview and Assistant; activate cards with Enter/Space; confirm every interactive control has a clearly visible focus indicator; confirm no keyboard trap and that dialogs trap focus, close only when intended, and restore focus after close/cancel/save/delete/confirm.
+- [ ] **Escape/backdrop/native confirm:** Verify Escape and backdrop close idle dialogs, do not close during in-flight mutations, and native confirmation dialogs are usable by keyboard and announced correctly. Verify busy controls are disabled and status text updates.
+- [ ] **Screen-reader pass (NVDA, JAWS, VoiceOver, TalkBack):** Verify landmarks/headings/labels, dialog names and descriptions, per-draft PRD checkbox names including Persian titles, button names, `role="status"`/`role="alert"` announcements without duplicate noise, focus moving to errors/success status, and reading of Persian content with correct direction.
+- [ ] **Persian/RTL mixed content:** Check Persian, ZWNJ, English, numbers, URLs and long unbroken strings in card titles/descriptions, comments, assignee names, PRD drafts/duplicates/ambiguities, Assistant proposals/messages and dynamic status/errors. Confirm bidi order, automatic direction and wrapping with no horizontal page scroll at mobile widths.
+- [ ] **Responsive/zoom pass:** Inspect desktop (1280px+), tablet (768px) and mobile (375px/320px) layouts; test browser zoom/text scaling (200% and 400% reflow where applicable) and long content. Verify Card Details action wrapping, PRD file input bounds, Board column scrolling, modal height/scroll behavior and no clipped controls or content.
+- [ ] **Visual/contrast pass:** Check color contrast of focus outlines, error/success/health colors, disabled controls and muted text in the deployed theme; check touch target sizes and native file-input/confirm appearance on mobile.
+- [ ] **Staging integration:** Re-run the full journey with real auth/session/expiry, roles, network latency/failure states, and approved PRD/Assistant fixtures; verify no console/CSP/network errors and no unintended API origin requests.

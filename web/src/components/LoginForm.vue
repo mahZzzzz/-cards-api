@@ -102,6 +102,7 @@ async function onSubmit() {
         role="alert"
         aria-live="assertive"
         tabindex="-1"
+        dir="auto"
       >
         {{ errorMessage }}
       </p>

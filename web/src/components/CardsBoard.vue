@@ -70,6 +70,7 @@ const {
 const myCardsDescriptionId = 'my-cards-status'
 const createCardButtonRef = ref<HTMLButtonElement | null>(null)
 let lastTriggerElement: HTMLElement | null = null
+let lastSelectedCardId: number | null = null
 
 watch(createOpen, (open, wasOpen) => {
   if (wasOpen && !open) {
@@ -149,6 +150,7 @@ function onMyCardsChange(event: Event) {
 }
 
 function onCardSelect(card: Card, trigger: HTMLElement | null) {
+  lastSelectedCardId = card.id
   lastTriggerElement =
     trigger ??
     (typeof document !== 'undefined' &&
@@ -158,13 +160,17 @@ function onCardSelect(card: Card, trigger: HTMLElement | null) {
   void cardsStore.openCardDetails(card)
 }
 
-function closeCardDetails() {
-  const cardId = cardsStore.selectedCard?.id
-  cardsStore.closeCardDetails()
+function restoreDetailsFocus() {
+  const cardId = lastSelectedCardId ?? cardsStore.selectedCard?.id
   const trigger = lastTriggerElement
   lastTriggerElement = null
+  lastSelectedCardId = null
 
   void nextTick(() => {
+    if (cardsStore.detailsOpen) {
+      return
+    }
+
     if (trigger && trigger.isConnected) {
       trigger.focus()
       return
@@ -174,10 +180,29 @@ function closeCardDetails() {
       const fallback = document.querySelector<HTMLElement>(
         `[data-card-id="${cardId}"]`,
       )
-      fallback?.focus()
+      if (fallback?.isConnected) {
+        fallback.focus()
+        return
+      }
+    }
+
+    // Deletion removes both the trigger and the card element. Return focus to
+    // the board's stable Create Card action instead of leaving it on <body>.
+    if (createCardButtonRef.value?.isConnected) {
+      createCardButtonRef.value.focus()
     }
   })
 }
+
+function closeCardDetails() {
+  cardsStore.closeCardDetails()
+}
+
+watch(detailsOpen, (open, wasOpen) => {
+  if (wasOpen && !open) {
+    restoreDetailsFocus()
+  }
+})
 
 function onStartEdit() {
   cardsStore.startCardEdit()
@@ -259,6 +284,7 @@ onMounted(() => {
       class="board-state board-create-success"
       role="status"
       aria-live="polite"
+      dir="auto"
     >
       {{ createSuccessMessage }}
     </p>
@@ -273,6 +299,7 @@ onMounted(() => {
       v-else-if="loadState === 'error'"
       class="board-state board-state-error"
       role="alert"
+      dir="auto"
     >
       {{ errorMessage }}
     </p>

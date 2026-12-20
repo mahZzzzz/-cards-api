@@ -114,6 +114,7 @@ body {
   margin-top: 1rem;
   padding: 0.75rem 1rem;
   border-radius: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
 .login-error:focus-visible {
@@ -213,6 +214,7 @@ body {
   border-radius: 0.5rem;
   background: #eef2f7;
   color: #334155;
+  overflow-wrap: anywhere;
 }
 
 .board-state-error {
@@ -252,6 +254,7 @@ body {
   background: #ffffff;
   border-radius: 0.625rem;
   padding: 1rem;
+  min-width: 0;
   box-shadow: 0 2px 7px rgba(0, 0, 0, 0.05);
   cursor: pointer;
 }
@@ -268,12 +271,14 @@ body {
 .card h3 {
   margin: 0 0 0.5rem;
   font-size: 0.95rem;
+  overflow-wrap: anywhere;
 }
 
 .card p {
   margin: 0;
   color: #475569;
   font-size: 0.9rem;
+  overflow-wrap: anywhere;
 }
 
 .modal-backdrop {
@@ -311,6 +316,7 @@ body {
   border-radius: 0.5rem;
   background: #eef2f7;
   color: #334155;
+  overflow-wrap: anywhere;
 }
 
 .card-details-fields {
@@ -424,6 +430,7 @@ body {
 
 .comment-item strong {
   display: block;
+  overflow-wrap: anywhere;
 }
 
 .comment-item p {
@@ -434,6 +441,7 @@ body {
 
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.625rem;
   margin-top: 1rem;
@@ -555,6 +563,7 @@ body {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .prd-upload-section h2 {
@@ -579,10 +588,17 @@ body {
   min-height: 1.25rem;
   margin: 0.75rem 0;
   color: #475569;
+  overflow-wrap: anywhere;
 }
 
 .prd-upload-status.board-state-error {
   color: #991b1b;
+}
+
+#prd-file {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .prd-results {
@@ -598,10 +614,12 @@ body {
 }
 
 .prd-draft-card {
+  min-width: 0;
   padding: 1rem;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
 .prd-draft-card h4 {
@@ -743,6 +761,7 @@ body {
   min-height: 1.25rem;
   margin: 0.75rem 0 0;
   color: #475569;
+  overflow-wrap: anywhere;
 }
 
 .assistant-status.board-state-error {
@@ -802,6 +821,18 @@ body {
 .assistant-proposal-actions button:disabled {
   cursor: not-allowed;
   opacity: 0.65;
+}
+
+.login-submit-button:focus-visible,
+.prd-upload-section input:focus-visible,
+.prd-upload-section button:focus-visible,
+.assistant-section input:focus-visible,
+.assistant-section button:focus-visible,
+.prd-upload-status:focus-visible,
+.assistant-status:focus-visible,
+.modal-state:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
 }
 
 @media (max-width: 600px) {

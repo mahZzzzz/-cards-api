@@ -223,6 +223,7 @@ onBeforeUnmount(() => {
           class="modal-state board-state-error card-mutation-error"
           role="alert"
           tabindex="-1"
+          dir="auto"
         >
           {{ mutationError }}
         </p>

@@ -76,6 +76,12 @@ watch(hasError, (value) => {
   }
 })
 
+watch(createMessage, (message) => {
+  if (message) {
+    void nextTick(() => statusRef.value?.focus())
+  }
+})
+
 function submitUpload() {
   if (isBusy.value) {
     return
@@ -167,7 +173,8 @@ function addSelected() {
       :class="{ 'board-state-error': hasError }"
       :role="hasError ? 'alert' : 'status'"
       :aria-live="hasError ? undefined : 'polite'"
-      :tabindex="hasError ? -1 : undefined"
+      :tabindex="hasError || createMessage ? -1 : undefined"
+      dir="auto"
     >
       {{ statusText }}
     </p>
@@ -198,7 +205,7 @@ function addSelected() {
                 :disabled="isSaving"
                 @change="toggleSelection(draft.id)"
               />
-              Select this card
+              Select this card<span class="visually-hidden" dir="auto">: {{ draft.title }}</span>
             </label>
 
             <h4 :id="`prd-draft-title-${draft.id}`" dir="auto">

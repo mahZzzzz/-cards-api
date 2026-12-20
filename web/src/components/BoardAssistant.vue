@@ -96,6 +96,17 @@ watch(isLoading, (value, wasLoading) => {
   }
 })
 
+watch(isConfirming, (value, wasConfirming) => {
+  if (
+    wasConfirming &&
+    !value &&
+    !hasProposalError.value &&
+    !pendingProposal.value
+  ) {
+    void nextTick(() => inputRef.value?.focus())
+  }
+})
+
 function submitPrompt() {
   if (isBusy.value) {
     return
@@ -247,6 +258,7 @@ function cancelProposal() {
       :role="hasStatusError ? 'alert' : 'status'"
       :aria-live="hasStatusError ? undefined : 'polite'"
       :tabindex="hasStatusError ? -1 : undefined"
+      dir="auto"
     >
       {{ statusText }}
     </p>

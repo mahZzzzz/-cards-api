@@ -68,6 +68,12 @@ const emit = defineEmits<{
 
 const dialogRef = ref<HTMLElement | null>(null)
 const closeButtonRef = ref<HTMLButtonElement | null>(null)
+const editButtonRef = ref<HTMLButtonElement | null>(null)
+const editTitleRef = ref<HTMLInputElement | null>(null)
+const mutationErrorRef = ref<HTMLElement | null>(null)
+const commentMutationErrorRef = ref<HTMLElement | null>(null)
+let lastActionElement: HTMLElement | null = null
+let lastCommentActionElement: HTMLElement | null = null
 const editTitle = ref('')
 const editDescription = ref('')
 const assigneeText = ref('')
@@ -110,8 +116,125 @@ watch(
   },
 )
 
+watch(
+  () => props.editOpen,
+  (open, wasOpen) => {
+    if (open && !wasOpen && props.card) {
+      void nextTick(() => editTitleRef.value?.focus())
+      return
+    }
+
+    if (!open && wasOpen && props.card) {
+      void nextTick(() => {
+        if (editButtonRef.value?.isConnected) {
+          editButtonRef.value.focus()
+        }
+      })
+    }
+  },
+)
+
+watch(
+  () => props.mutationError,
+  (message) => {
+    if (message) {
+      void nextTick(() => mutationErrorRef.value?.focus())
+    }
+  },
+)
+
+watch(
+  () => props.commentMutationError,
+  (message) => {
+    if (message) {
+      void nextTick(() => commentMutationErrorRef.value?.focus())
+    }
+  },
+)
+
+watch(
+  () => props.mutationState,
+  (state, previousState) => {
+    if (
+      previousState !== 'saving' ||
+      state !== 'idle' ||
+      props.mutationError
+    ) {
+      return
+    }
+
+    const target = lastActionElement
+    lastActionElement = null
+    if (!target) {
+      return
+    }
+
+    void nextTick(() => {
+      if (
+        target.isConnected &&
+        dialogRef.value?.contains(target) &&
+        !(target as HTMLButtonElement).disabled
+      ) {
+        target.focus()
+      } else if (!props.editOpen && closeButtonRef.value?.isConnected) {
+        closeButtonRef.value.focus()
+      }
+    })
+  },
+)
+
+watch(
+  () => props.commentMutationState,
+  (state, previousState) => {
+    if (
+      previousState !== 'saving' ||
+      state !== 'idle' ||
+      props.commentMutationError
+    ) {
+      return
+    }
+
+    const target = lastCommentActionElement
+    lastCommentActionElement = null
+    if (!target) {
+      return
+    }
+
+    void nextTick(() => {
+      if (
+        target.isConnected &&
+        dialogRef.value?.contains(target) &&
+        !(target as HTMLButtonElement).disabled
+      ) {
+        target.focus()
+      } else if (closeButtonRef.value?.isConnected) {
+        closeButtonRef.value.focus()
+      }
+    })
+  },
+)
+
 const isSaving = computed(() => props.mutationState === 'saving')
 const isCommentSaving = computed(() => props.commentMutationState === 'saving')
+const isBusy = computed(() => isSaving.value || isCommentSaving.value)
+
+// Disabling the focused save/action button drops focus to <body>. Keep focus
+// inside the open dialog while a mutation is in flight so the trap remains
+// active; completion/error watchers below then place focus on a useful target.
+watch(isBusy, (busy, wasBusy) => {
+  if (busy && !wasBusy) {
+    void nextTick(() => dialogRef.value?.focus())
+  }
+})
+
+function rememberDialogsFocus(): HTMLElement | null {
+  const activeElement =
+    typeof document !== 'undefined' ? document.activeElement : null
+  return activeElement instanceof HTMLElement &&
+    dialogRef.value?.contains(activeElement)
+    ? activeElement
+    : null
+}
 const needsCommentAcknowledgement = computed(
   () =>
     props.commentMutationAmbiguous && !props.commentAmbiguityAcknowledged,
@@ -163,6 +286,7 @@ function submitEdit() {
     return
   }
 
+  lastActionElement = null
   emit('saveEdit', {
     title: editTitle.value,
     description: editDescription.value,
@@ -174,6 +298,7 @@ function requestNextStage() {
     return
   }
 
+  lastActionElement = rememberDialogsFocus()
   emit('nextStage')
 }
 
@@ -182,6 +307,7 @@ function submitAssignment() {
     return
   }
 
+  lastActionElement = rememberDialogsFocus()
   emit('saveAssignment', {
     text: assigneeText.value,
     accountIdRaw: assigneeId.value,
@@ -195,6 +321,7 @@ function requestAssignToMe() {
     return
   }
 
+  lastActionElement = rememberDialogsFocus()
   emit('assignToMe')
 }
 
@@ -203,6 +330,7 @@ function requestRemoveAssignment() {
     return
   }
 
+  lastActionElement = rememberDialogsFocus()
   emit('removeAssignment')
 }
 
@@ -211,6 +339,7 @@ function submitComment() {
     return
   }
 
+  lastCommentActionElement = rememberDialogsFocus()
   emit('addComment', commentText.value)
 }
 
@@ -241,6 +370,10 @@ function requestDelete() {
 }
 
 function requestClose() {
+  if (isBusy.value) {
+    return
+  }
+
   emit('close')
 }
 
@@ -252,6 +385,10 @@ function onBackdropClick(event: MouseEvent) {
 
 function onDocumentKeydown(event: KeyboardEvent) {
   if (isEscapeKey(event.key)) {
+    if (isBusy.value) {
+      return
+    }
+
     event.preventDefault()
     requestClose()
     return
@@ -329,6 +466,7 @@ onBeforeUnmount(() => {
         v-else-if="detailsLoadState === 'error'"
         class="modal-state board-state-error"
         role="alert"
+        dir="auto"
       >
         {{ detailsError }}
       </p>
@@ -340,6 +478,7 @@ onBeforeUnmount(() => {
         <label for="edit-card-title">Title</label>
         <input
           id="edit-card-title"
+          ref="editTitleRef"
           v-model="editTitle"
           type="text"
           dir="auto"
@@ -454,8 +593,11 @@ onBeforeUnmount(() => {
 
       <p
         v-if="mutationError"
+        ref="mutationErrorRef"
         class="modal-state board-state-error card-mutation-error"
         role="alert"
+        tabindex="-1"
+        dir="auto"
       >
         {{ mutationError }}
       </p>
@@ -480,6 +622,7 @@ onBeforeUnmount(() => {
           v-else-if="commentsLoadState === 'error'"
           class="modal-state board-state-error"
           role="alert"
+          dir="auto"
         >
           {{ commentsError }}
         </p>
@@ -514,8 +657,11 @@ onBeforeUnmount(() => {
           ></textarea>
           <p
             v-if="commentMutationError"
+            ref="commentMutationErrorRef"
             class="modal-state board-state-error card-mutation-error"
             role="alert"
+            tabindex="-1"
+            dir="auto"
           >
             {{ commentMutationError }}
           </p>
@@ -547,6 +693,7 @@ onBeforeUnmount(() => {
       <div class="modal-actions">
         <button
           v-if="showEdit"
+          ref="editButtonRef"
           type="button"
           class="modal-close-button modal-action-button"
           :disabled="isSaving"
@@ -572,6 +719,7 @@ onBeforeUnmount(() => {
           ref="closeButtonRef"
           type="button"
           class="modal-close-button"
+          :disabled="isBusy"
           @click="requestClose"
         >Close</button>
       </div>
