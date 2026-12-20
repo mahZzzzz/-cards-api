@@ -20,6 +20,7 @@ npm run typecheck
 npm run build
 npm run test:browser
 npm run test:integration:smoke
+npm run test:integration:production
 npm run openapi:generate
 ```
 
@@ -66,6 +67,30 @@ npm run openapi:generate
   with synthetic data. It does not exercise PRD/Assistant happy paths because
   those require real PDF/OCR or LLM services; those remain staging-acceptance
   items. The existing mock-browser suite (`npm run test:browser`) is unchanged.
+- `npm run test:integration:production` runs the isolated production-build
+  reverse-proxy/security smoke suite in `integration/production-build.spec.ts`
+  (B2.6c-3b). It reuses the B2.6c-3a safety model: a brand-new temporary
+  directory outside the repository, a disposable `smoke-cards.db`, disabled
+  `python-dotenv`, `APP_ENV=test`, an explicit child `DATABASE_URL` override,
+  synthetic users/cards, disabled external AI/OCR settings and teardown that
+  stops all processes and removes the temporary directory. It builds the Vue
+  production bundle with `VITE_CARDS_API_BASE_URL=/` (same-origin), serves
+  `web/dist` through a disposable loopback reverse proxy on
+  `http://127.0.0.1:5192` that emulates the reference nginx routing/caching/
+  static headers, and runs the real isolated FastAPI app on
+  `http://127.0.0.1:5193` (never ports `8000`/`5173`/`5180`/`5181`/`5190`/
+  `5191`). It verifies `/`, `/assets/*` and SPA fallback behavior, hashed
+  immutable caching, missing-asset `404`s, static CSP/`nosniff`/frame/referrer/
+  HSTS headers, exact API route proxying, restrictive-CSP browser compatibility
+  without `unsafe-inline`/`unsafe-eval`, and browser login/board/My Cards/safe
+  create/session-reload/logout flows with no browser request leaving the proxy
+  origin. It does not run nginx/TLS or exercise PRD/Assistant happy paths.
+  The disposable host differs from the real nginx template: it is plain
+  loopback HTTP (no nginx process, TLS handshake, certificates or HTTP-to-HTTPS
+  redirect; HSTS and `X-Forwarded-Proto: https` emulate the template's 443
+  server block), has no `client_max_body_size 12m` limit or upstream keepalive,
+  and simplifies nginx error bodies/path normalization. Staging verification of
+  the real template remains required.
 - The export script requires the backend Python dependencies. With the
   repository virtual environment active it runs via `npm run openapi:export`;
   on Windows without activation run
@@ -193,8 +218,10 @@ forwarded: `/` is the Vue `index.html`. In production FastAPI disables
   `add_header`, so the template repeats the static headers in each static
   location and leaves API headers to FastAPI (with server-level HSTS inherited
   by the proxy locations).
-- Verify headers and TLS with staging checks; the repository tests only
-  validate the placeholder template structure, not a live nginx/TLS setup.
+- Verify headers and TLS with staging checks; the repository tests validate
+  the placeholder template structure and B2.6c-3b exercises the routing,
+  caching and headers through a disposable loopback proxy emulation, but no
+  live nginx/TLS setup has been run.
 
 ### CORS implications
 
@@ -216,8 +243,8 @@ No production cutover has been performed. Before serving Vue in production,
 `CUTOVER_READINESS.md` still requires real-backend staging acceptance, staged
 verification of this serving/TLS/CSP/CORS configuration, a hosted CI run,
 cutover labels/root deployment documentation, parity decisions, and the
-rollback drill/residual-risk sign-off. Local mock-browser and configuration
-tests do not replace those gates.
+rollback drill/residual-risk sign-off. Local mock-browser, configuration and
+disposable production-proxy smoke tests do not replace those gates.
 
 ## API types and client
 

@@ -10,6 +10,7 @@
     "test": "node --test scripts/board-logic.test.mjs scripts/board-ui.test.mjs scripts/prd-logic.test.mjs scripts/prd-ui.test.mjs scripts/assistant-logic.test.mjs scripts/assistant-ui.test.mjs scripts/auth-logic.test.mjs scripts/auth-ui.test.mjs scripts/health-ui.test.mjs scripts/api-config.test.mjs scripts/deployment-config.test.mjs",
     "test:browser": "playwright test",
     "test:integration:smoke": "node scripts/integration/run-isolated-smoke.mjs",
+    "test:integration:production": "node scripts/integration/run-production-build-smoke.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "openapi:export": "python scripts/export_openapi.py",
     "openapi:types": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts",
