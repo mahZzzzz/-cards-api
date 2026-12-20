@@ -1,17 +1,11 @@
-export const DEFAULT_PRODUCTION_API_BASE_URL = 'http://127.0.0.1:8000'
+import { resolveApiBaseUrl } from './apiBaseUrl'
 
-export function resolveApiBaseUrl(
-  configured: string | undefined,
-  isDevelopment: boolean,
-): string {
-  const trimmed = configured?.trim()
-  if (trimmed) {
-    return trimmed.replace(/\/+$/, '')
-  }
-
-  // Development uses the Vite same-origin proxy, so the base URL stays empty.
-  return isDevelopment ? '' : DEFAULT_PRODUCTION_API_BASE_URL
-}
+export {
+  API_BASE_URL_ENV_VAR,
+  DEFAULT_PRODUCTION_API_BASE_URL,
+  SAME_ORIGIN_API_BASE_URL,
+  resolveApiBaseUrl,
+} from './apiBaseUrl'
 
 export const apiBaseUrl = resolveApiBaseUrl(
   import.meta.env.VITE_CARDS_API_BASE_URL,

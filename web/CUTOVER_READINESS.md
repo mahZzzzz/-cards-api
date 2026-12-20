@@ -1,9 +1,11 @@
-# Vue 3 Frontend Cutover Readiness (B2.6c-1)
+# Vue 3 Frontend Cutover Readiness (B2.6c-1, updated B2.6c-2a/B2.6c-2b)
 
 **Audit date:** 2026-12-19
-**Baseline:** branch `feature/vue3-typescript-frontend`, HEAD `27d2619` (`fix(web): prevent duplicate and stale board loads (B2.6b-5)`), clean worktree before this document was added.
+**Hosting configuration update:** 2026-12-20, branch `feature/vue3-typescript-frontend`, HEAD `f718532` (`ci(web): add Vue and Playwright tests to CI (B2.6c-2a)`).
+**Baseline (B2.6c-1):** branch `feature/vue3-typescript-frontend`, HEAD `27d2619` (`fix(web): prevent duplicate and stale board loads (B2.6b-5)`), clean worktree before this document was added.
 **CI update (B2.6c-2a):** CI now runs the Vue unit/UI suite and Playwright browser acceptance suite with provisioned Chromium. The audit's CI findings below were updated where B2.6c-2a changed them; the hosted GitHub Actions run was still pending at the time of this update.
-**Scope:** audit and planning only. No frontend, backend, database, migration, `.env`, generated-schema, auth-contract or deployment files were changed. No live API, database, PDF/OCR or LLM calls were made. No commit, push or branch operation was performed.
+**Hosting update (B2.6c-2b):** Prepared a same-origin static-hosting/reverse-proxy reference template (`web/deploy/nginx.cards-vue.conf.example`), removed the production browser-localhost API default in favor of same-origin, added fail-fast production API-base validation (`web/src/config/apiBaseUrl.ts`, `web/vite.config.ts`), added API-config/deployment-template tests, and documented exact forwarded routes, SPA fallback, static CSP/security headers, HTTPS/HSTS and CORS in `web/README.md`. No production domain was selected, no server/DNS/credentials/live infrastructure was changed, and Vue is not the default app.
+**Scope (B2.6c-1):** audit and planning only. No frontend, backend, database, migration, `.env`, generated-schema, auth-contract or deployment files were changed. No live API, database, PDF/OCR or LLM calls were made. No commit, push or branch operation was performed. The B2.6c-2b update changes only `web/` configuration/tests, a placeholder reference template under `web/deploy/`, and `web/` documentation; it does not deploy anything.
 
 No dedicated B2.6c instructor prompt was found in the tracked repository. This assessment uses the task brief, `AGENTS.md`, repository documentation (`README.md`, `TEST_PLAN.md`, `web/README.md`, `web/e2e/FINDINGS.md`), the legacy frontend, the Vue workspace, backend contracts and the validation evidence below. If an instructor checklist becomes available, reconcile it against the parity matrix and cutover gates before cutover.
 
@@ -14,9 +16,9 @@ No dedicated B2.6c instructor prompt was found in the tracked repository. This a
 The Vue workspace covers the legacy user journeys and has strong isolated test coverage, but the following release blockers remain:
 
 1. **No real-backend or staging acceptance evidence.** Browser tests run only against the in-memory mock API; passing them does not prove real FastAPI/SQLite/PostgreSQL integration, real auth sessions, real PRD processing or real Assistant behavior.
-2. **The production serving path is not defined or wired.** The backend does not serve frontend assets, the existing deployment documentation describes serving `frontend/`, and the Vue production build defaults to `http://127.0.0.1:8000` while backend CORS allows only three localhost origins.
-3. **CI coverage for the Vue suites is added but not yet verified on a hosted runner.** CI now runs `npm test`, typecheck, production build and the mock-API Playwright browser suite with provisioned Chromium (B2.6c-2a); a green GitHub Actions run remains to be confirmed after push, and browser tests still do not replace real-backend staging validation.
-4. **Cutover-facing labels and documentation are stale.** `App.vue` still says the vanilla frontend remains active, `web/README.md` still contains B2.0 statements that conflict with the current workspace, and the static-host/CSP/API-base/rollback runbook is missing.
+2. **The production serving path is prepared in the repository but not deployed or verified.** B2.6c-2b defines a same-origin static-hosting + reverse-proxy approach (`web/deploy/nginx.cards-vue.conf.example`), removes the production `http://127.0.0.1:8000` default in favor of same-origin, and validates API-base configuration. The backend still does not serve frontend assets, the legacy `frontend/` remains the active deployment target, no production domain/TLS/static CSP configuration has been deployed or staged, and backend CORS still allows only three localhost origins.
+3. **CI coverage for the Vue suites is added but not yet verified on a hosted runner.** CI now runs `npm test` (including the new config/deployment-template tests), typecheck, production build and the mock-API Playwright browser suite with provisioned Chromium (B2.6c-2a); a green GitHub Actions run remains to be confirmed after push, and browser tests still do not replace real-backend staging validation.
+4. **Cutover-facing labels and some documentation are still stale.** `App.vue` still says the vanilla frontend remains active, `web/index.html` title still says Vue Workspace, and the root deployment documentation still describes serving `frontend/` (accurate until cutover). `web/README.md` now documents the B2.6c-2b hosting/API-base/CSP/CORS/rollback configuration, but the cutover labels/root runbook and staging verification remain open.
 5. **Two user-facing parity decisions remain open:** the legacy API Online/Offline indicator has no Vue equivalent, and the duplicate-warning copy differs between legacy and Vue.
 
 After the P0 items in Â§7 pass, the recommendation can change to **Conditional Go**, provided the rollback drill and residual-risk sign-off also pass.
@@ -27,21 +29,23 @@ All commands were run from the repository root unless noted. `npm.cmd` was used 
 
 | Check | Command / method | Result | Notes |
 | --- | --- | --- | --- |
-| Repository baseline | `git status --short`, `git rev-parse` | Clean at `27d2619` on `feature/vue3-typescript-frontend` | Rechecked after validation; only ignored build/test artifacts existed. |
-| OpenAPI export freshness | Exported in-memory FastAPI OpenAPI and compared with committed `web/src/api/openapi.json` | Match, 10 API paths | Compared with `build_openapi_document()` using the repository virtual environment; no live server was started. |
-| Generated schema freshness | Ran `openapi-typescript` on committed schema and compared SHA-256 with `web/src/api/schema.d.ts` | Exact hash match | Committed generated types are current with the committed OpenAPI file. |
-| Legacy frontend logic tests | `node --test scripts/frontend-logic.test.mjs` | **63 passed, 0 failed** | Covers legacy pure UI logic, including duplicate wording. |
-| Vue unit/UI tests | `npm.cmd test` in `web/` | **163 passed, 0 failed** | Eight test files covering board, PRD, Assistant and auth logic/UI. One local run printed a transient `WebSocket server error: Port 24678 is already in use` warning from Vite/HMR; tests exited successfully and the port was free afterward. |
-| TypeScript check | `npm.cmd run typecheck` in `web/` | Passed | `vue-tsc` and node `tsc` both clean. |
-| Production build | `npm.cmd run build` in `web/` | Passed | Vite 8.4.4 produced `dist/index.html` (0.41 kB), `assets/index-CH0NneAy.css` (9.88 kB) and `assets/index-BvLtlI1l.js` (139.84 kB, 45.93 kB gzip). |
-| Browser acceptance tests | `npm.cmd run test:browser` in `web/` | **40 passed, 0 failed** | Playwright used installed system Chrome. Test infrastructure runs a disposable in-memory mock API on `127.0.0.1:5181` and an isolated Vite test server on `127.0.0.1:5180`; it never targets port 8000 or a real database. |
+| Repository baseline (B2.6c-1) | `git status --short`, `git rev-parse` | Clean at `27d2619` on `feature/vue3-typescript-frontend` | Historical audit baseline. |
+| B2.6c-2b baseline | `git status --short --branch`, `git rev-parse --short HEAD` | `feature/vue3-typescript-frontend` at `f718532`, clean before changes | No branch/commit operations were performed. |
+| OpenAPI export freshness | Exported in-memory FastAPI OpenAPI and compared with committed `web/src/api/openapi.json` | Match, 10 API paths | From B2.6c-1; no backend or generated schema modified by B2.6c-2b. |
+| Generated schema freshness | Ran `openapi-typescript` on committed schema and compared SHA-256 with `web/src/api/schema.d.ts` | Exact hash match | From B2.6c-1; schema files unchanged. |
+| Legacy frontend logic tests | `node --test scripts/frontend-logic.test.mjs` | **63 passed, 0 failed** | Rerun for B2.6c-2b; covers legacy pure UI logic. |
+| Vue unit/UI + config/deploy tests | `npm.cmd test` in `web/` | **176 passed, 0 failed** | Rerun for B2.6c-2b: 163 prior Vue tests + 8 API-config tests + 5 deployment-template tests. Printed a transient `WebSocket server error: Port 24678 is already in use` warning from Vite/HMR; tests exited successfully. |
+| TypeScript check | `npm.cmd run typecheck` in `web/` | Passed | Rerun for B2.6c-2b; `vue-tsc` and node `tsc` both clean. |
+| Production build | `npm.cmd run build` in `web/` | Passed | Vite 8.4.4 produced `dist/index.html` (0.41 kB), `assets/index-CH0NneAy.css` (9.88 kB) and `assets/index-QB715kio.js` (139.81 kB, 45.92 kB gzip). Checked bundle contains no `127.0.0.1:8000`/`localhost:8000` API base literal. |
+| Production API-base fail-fast | `VITE_CARDS_API_BASE_URL=http://127.0.0.1:8000 npm.cmd run build` in `web/` | Rejected (exit 1) | `Invalid VITE_CARDS_API_BASE_URL: production builds require an https:// API URL`; validation runs in `vite.config.ts` before emitting a bundle. |
+| Browser acceptance tests | `npm.cmd run test:browser` in `web/` | **40 passed, 0 failed** | Rerun for B2.6c-2b. Playwright used installed system Chrome; test infrastructure runs a disposable in-memory mock API on `127.0.0.1:5181` and an isolated Vite test server on `127.0.0.1:5180`; never targets port 8000 or a real database. |
 
 ### Evidence limits
 
-- The 40 Playwright tests are **mock-browser tests**. They validate Vue behavior and mocked HTTP contracts, not a live FastAPI process, database persistence, proxy behavior, real PDF extraction/OCR or LLM responses.
-- No live TLS/reverse-proxy/static-host/CSP deployment was exercised.
+- The 40 Playwright tests are **mock-browser tests**. They validate Vue behavior and mocked HTTP contracts, not a live FastAPI process, database persistence, real reverse-proxy behavior, real PDF extraction/OCR or LLM responses.
+- No live TLS/reverse-proxy/static-host/CSP deployment was exercised. The reference nginx template was structurally validated by repository tests for route coverage/security headers/CSP, not syntax-checked or run with nginx/certificates.
 - No real-browser visual parity or full screen-reader/WCAG audit was performed.
-- No backend pytest suite was rerun because this audit changed no backend code; backend contract alignment was checked through the exported OpenAPI comparison instead.
+- No backend pytest suite was rerun because this audit and B2.6c-2b changed no backend code; backend contract alignment was checked through the exported OpenAPI comparison instead.
 
 ## 3. Feature Parity Matrix
 
@@ -110,28 +114,32 @@ Status meanings:
 
 ### 5.1 Frontend serving boundary
 
-- The FastAPI application does not serve frontend HTML or static assets; `GET /` is an API route. `README.md:95-99` states that the reverse proxy terminating TLS serves `frontend/` and must provide HSTS and static-frontend security headers.
+- The FastAPI application does not serve frontend HTML or static assets; `GET /` is an API route. `README.md:95-99` still describes the reverse proxy terminating TLS serving `frontend/`, which remains the active deployment target until an approved cutover.
 - The Vue production artifact is `web/dist/`; `web/dist` is gitignored and no repository workflow currently publishes it or switches the reverse proxy to it.
-- Current Vue UI copy explicitly remains in preview mode (`App.vue:25-28`), and `web/README.md` still describes the vanilla app as active (`web/README.md:3-6`).
+- B2.6c-2b adds `web/deploy/nginx.cards-vue.conf.example` as a placeholder reference for same-origin static hosting of `web/dist` plus FastAPI proxying. It uses `cards.example.invalid` and example paths/certificates, is not installed or wired anywhere, and does not select a production domain.
+- Current Vue UI copy explicitly remains in preview mode (`App.vue:25-28`), and the vanilla frontend remains active.
 
 ### 5.2 API base URL and CORS
 
-- Production builds default to `http://127.0.0.1:8000` (`web/src/config/api.ts:1-13`), matching legacy defaults but unsuitable for a general production origin unless the API is actually reachable there.
-- `VITE_CARDS_API_BASE_URL` is a build-time override. A non-empty value is trimmed and trailing slashes removed; an empty value falls back to the default. For same-origin reverse-proxy deployment, `VITE_CARDS_API_BASE_URL=/` normalizes to an empty same-origin base.
-- Development uses Vite's proxy for `/auth`, `/cards`, `/health`, `/prd` and `/assistant` to `http://127.0.0.1:8000` (`web/vite.config.ts:4-18`), avoiding CORS during local development.
-- `vite preview` is not an integrated deployment: `web/vite.config.ts:20-24` configures no API proxy, and the backend allow-list is only `http://localhost:3000`, `http://localhost:5500` and `http://127.0.0.1:5500` (`app/main.py:271-281`). A preview at `127.0.0.1:4173` would be cross-origin and rejected with the default build.
-- The built HTML references root-relative `/assets/...` paths. Serving at an origin root is required, or `base` must be configured for a subpath deployment.
+- B2.6c-2b removes the production `http://127.0.0.1:8000` default. Production and development both default to an empty base URL (the serving origin); production builds cannot silently call a browser localhost API origin (`web/src/config/apiBaseUrl.ts`).
+- `VITE_CARDS_API_BASE_URL` is a build-time setting validated by both `web/src/config/apiBaseUrl.ts` and `web/vite.config.ts`. Blank/unset or `/` normalizes to same-origin; a root-relative path is allowed without `//`, queries, fragments, whitespace or backslashes; an absolute URL must be `http(s)` with no credentials/query/fragment. Production builds require `https://` and reject `localhost`/loopback hosts; unsafe/malformed values fail `npm run build` fast. Development overrides may use local `http://` origins.
+- Development keeps the existing Vite same-origin proxy for `/auth`, `/cards`, `/health`, `/prd` and `/assistant` to `http://127.0.0.1:8000` (`web/vite.config.ts`), avoiding CORS during local development.
+- Same-origin reverse proxying is the prepared production design: serve `web/dist` at the origin root and proxy only the exact FastAPI routes (`/auth/*`, `/cards`, `/cards/*`, `/health`, `/prd/*`, `/assistant/*`) while preserving path/query/method/body/`Authorization`/`Content-Type`. `GET /` must serve Vue `index.html`, not FastAPI's JSON root route. Missing `/assets/*` returns 404; non-proxied GET/HEAD paths fall back to `/index.html`. Full route/fallback details are in `web/README.md`.
+- `vite preview` remains local-only and is not an integrated deployment: `web/vite.config.ts` configures no preview API proxy, and the backend CORS allow-list is only `http://localhost:3000`, `http://localhost:5500` and `http://127.0.0.1:5500` (`app/main.py:271-281`).
+- Same-origin proxying needs no backend CORS allow-list change because the browser calls the API on its own origin. A cross-origin API would require adding the exact production frontend origin to `app/main.py` CORS (separate backend approval) in addition to an `https://` API base and CSP `connect-src`; no wildcard or production origin has been added or selected.
+- The built HTML references root-relative `/assets/...` paths. Serving at an origin root is required, or `base` must be configured for a subpath deployment (not configured).
 
 ### 5.3 Security headers and CSP
 
-- Backend production responses set `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (`app/main.py:96-98, 263-267`). This applies to API responses, not to the static `index.html` or built JS/CSS served by another host/proxy.
-- The static host/reverse proxy must define and verify its own TLS, HSTS, CSP and security headers. Its CSP must allow the Vue bundle (`script-src`/`style-src` for the served assets) and the chosen API origin in `connect-src`; this has not been configured or tested.
-- Legacy and Vue both authenticate with bearer tokens; cookies are not used (`allow_credentials=False` in CORS), so no cookie/CORS credential mode is required, but the chosen frontend origin must still be allowed for cross-origin API calls.
+- Backend production responses set `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (`app/main.py:96-98, 263-267`). This applies to API responses, not to static `index.html` or built JS/CSS served by the reverse proxy.
+- The B2.6c-2b reference template gives static responses their own headers: HTTPS redirect, HSTS on HTTPS responses, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`) with no `unsafe-inline`/`unsafe-eval`. Proxied API responses keep FastAPI's headers/CSP. A cross-origin API would also require its exact HTTPS origin in `connect-src`.
+- Static `index.html` is `no-cache`, hashed `/assets/*` are immutable, and the PRD proxy body limit is set above the backend's 10 MB upload limit. These are prepared in a placeholder template and structurally tested in the repository; they have **not** been run under live nginx/TLS or verified in staging.
+- Legacy and Vue both authenticate with bearer tokens; cookies are not used (`allow_credentials=False` in CORS). Same-origin proxying avoids cookie/CORS credential concerns and no CORS credential mode is required.
 
 ### 5.4 Build reproducibility and CI coverage
 
 - `web/package.json` pins exact dependency versions and `web/package-lock.json` is present; CI installs with `npm ci` on Node 24. The local build passed and produced hashed assets.
-- CI (`.github/workflows/tests.yml`) runs Python tests, legacy `node --test scripts/frontend-logic.test.mjs`, and a `web-build` job with `npm ci`, `npm test`, `npm run typecheck` and `npm run build`.
+- CI (`.github/workflows/tests.yml`) runs Python tests, legacy `node --test scripts/frontend-logic.test.mjs`, and a `web-build` job with `npm ci`, `npm test` (including the new API-config/deployment-template tests), `npm run typecheck` and `npm run build`.
 - A separate `web-browser-test` CI job runs `npm ci`, `npx playwright install --with-deps chromium` and `npm run test:browser`, using only the disposable mock API and isolated Vite test server.
 - `web/playwright.config.ts` keeps the local Chrome channel default (`PLAYWRIGHT_CHANNEL=msedge` selects Edge) but omits the channel in CI so the installed bundled Chromium is used; `PLAYWRIGHT_CHANNEL` can override the channel in either environment. Local and CI browser-test commands are documented in `web/README.md`.
 - CI still has no OpenAPI/schema freshness gate.
@@ -139,10 +147,8 @@ Status meanings:
 
 ### 5.5 Documentation accuracy
 
-`web/README.md` is stale for cutover purposes:
-
-- It says the vanilla frontend "remains the active application" (`lines 3-6`).
-- B2.6c-2a updated the command list and browser-test documentation (including `npm test`, `npm run test:browser` and local/CI browser commands), but cutover serving, API-base/CORS/CSP requirements, CI gaps and rollback remain to be documented.
+- B2.6c-2b updates `web/README.md` with current commands, API-base validation rules, same-origin hosting template, exact forwarded API routes, static/SPA fallback, caching, HTTPS/HSTS/CSP/security headers, CORS implications, rollback and remaining approval gates.
+- Still outstanding for cutover: `App.vue` preview copy and `web/index.html` title, plus the root deployment runbook's actual switch from `frontend/` to `web/dist` (correctly still describing `frontend/` while the vanilla app remains active).
 
 ## 6. Findings, Residual Risks and Limitations
 
@@ -157,10 +163,10 @@ The B2.6a findings in `web/e2e/FINDINGS.md` are all addressed in B2.6b:
 | ID | Risk / gap | Impact | Evidence | Required disposition |
 | --- | --- | --- | --- | --- |
 | R1 | No real-backend/staging integration evidence; all browser tests use the mock API. | High â€” mocked contracts can hide proxy, DB, timing, auth-expiry, multipart or real error-contract differences. | `web/scripts/e2e/mock-api.mjs`, `web/README.md:29-41`, validation scope. | Complete real-backend staging acceptance (P0-1). |
-| R2 | No serving/deployment cutover path: static host, API base, CORS, CSP/TLS and SPA fallback are undefined or mismatched. | High â€” Vue could fail to load assets, fail all API calls via CORS, or be exposed without static security headers. | `app/main.py:96-98, 271-281`, `web/src/config/api.ts`, `README.md:95-99`, `App.vue`. | Define and verify deployment configuration (P0-2). |
+| R2 | Serving/deployment configuration is prepared but not deployed or staging-verified: same-origin API default, fail-fast validation and a placeholder nginx/CSP template now exist, while production domain/TLS/proxy behavior and cross-origin CORS remain unverified. | High â€” Vue could still fail to load assets, fail proxy/CSP/CORS checks, or be exposed without verified static security headers until staging validation passes. | `web/src/config/apiBaseUrl.ts`, `web/vite.config.ts`, `web/deploy/nginx.cards-vue.conf.example`, `web/README.md`, `app/main.py:96-98, 271-281`. | Keep P0-2 open until staging deployment verifies the prepared config; select domain/TLS only via approval (P0-2). |
 | R3 | Vue unit/UI and Playwright suites were not CI gates and browser tests relied on system Chrome/Edge. | Addressed in CI config by B2.6c-2a, pending first hosted GitHub Actions run. | `.github/workflows/tests.yml`, `web/playwright.config.ts`, `web/README.md`. | Confirm the new `web-build` and `web-browser-test` jobs pass in CI (P0-3). |
 | R4 | Legacy `/health` API Online/Offline indicator is absent in Vue. | Medium (visible feature regression, not core workflow). | `frontend/index.html:89-91`, `frontend/app.js:783-807`; no Vue health consumer. | Restore indicator or record explicit product acceptance (P0-5). |
-| R5 | UI/docs still say Vue is a preview and vanilla is active; duplicate warning wording differs; README is stale. | Medium â€” confusing operator/user experience and inaccurate runbook. | `App.vue:25-28`, `web/index.html:6`, `web/README.md`, duplicate strings. | Update labels/title/docs or explicitly accept copy changes (P0-4/P0-5). |
+| R5 | Vue UI copy/title still say preview/workspace and vanilla remains active; root deployment docs still point at `frontend/`; duplicate warning wording differs. `web/README.md` was updated for hosting in B2.6c-2b. | Medium â€” confusing operator/user experience and inaccurate cutover runbook. | `App.vue:25-28`, `web/index.html:6`, `web/README.md`, `README.md:95-99`, duplicate strings. | Update cutover labels/title/root runbook or explicitly accept copy changes (P0-4/P0-5). |
 | R6 | No backend exactly-once/idempotency for Create Card, comments, Assistant Confirm or PRD POSTs. Client acknowledgement only warns after ambiguous failures; PATCH/DELETE are not covered by the gate. | Medium â€” a user who acknowledges and retries after a lost success response can duplicate data. | `web/e2e/FINDINGS.md:84-111`, `web/src/api/client.ts:100-110`. | Accept documented residual risk with support/monitoring plan, or schedule backend idempotency as a separate approved change. |
 | R7 | Server-side logout revocation is best-effort; no revocation list or cross-tab logout broadcast. | Mediumâ€“Low â€” a captured/old token may remain valid until expiry if logout fails or the browser closes. | `web/e2e/FINDINGS.md:149-154`, `auth.ts:171-200`. | Document/accept residual security risk; backend revocation changes require separate approval. |
 | R8 | Stale board requests are ignored client-side but not aborted. | Low â€” unnecessary background network/server work; latest response still wins. | `web/e2e/FINDINGS.md:219-222`. | Accept or add `AbortController` later (out of scope for cutover-blocking). |
@@ -180,6 +186,7 @@ All P0 gates must pass in a staging/pre-production environment before changing p
 - [ ] **P0-2. Production serving, API origin, CORS and static security configuration**
   - **Pass:** A deliberate deployment configuration serves `web/dist` at the chosen origin/path (with static asset MIME types, SPA fallback for `/`, and appropriate caching; root-relative `/assets` paths work or `base` is configured). The build-time API base is deliberately chosen: same-origin proxy with `VITE_CARDS_API_BASE_URL=/` or a cross-origin API origin added to the backend's approved CORS configuration. TLS/HSTS, static-frontend CSP and the other static security headers are configured and verified at the reverse proxy; the CSP permits the Vue assets and API origin. The browser loads the app with no CSP/CORS errors, and only one frontend entry (Vue or legacy, never both) is served.
   - **Fail:** The production bundle silently uses `http://127.0.0.1:8000`, the frontend origin is rejected by CORS, static headers/CSP are missing or block the app, assets 404, or both frontends are loaded.
+  - **Status (B2.6c-2b):** Prepared and locally validated in the repository: production default is same-origin with no localhost fallback, unsafe production API bases fail the build, `web/deploy/nginx.cards-vue.conf.example` defines same-origin routing/SPA fallback/static CSP/headers, and config/template tests cover route parity. **Still open:** no domain/TLS/certificates selected, no proxy installed/deployed, and no staging browser/header/CSP/TLS verification performed.
 
 - [ ] **P0-3. Automated test gates in CI**
   - **Pass:** CI runs the Vue unit/UI suite (`npm test`), typecheck/build, and the browser acceptance suite in addition to existing Python and legacy Node tests. The browser job provisions/selects a supported browser channel deterministically and still points only at the mock API/isolated server. All suites pass repeatedly without relying on local machine state. (Recommended: add an OpenAPI/schema freshness check.)
@@ -189,6 +196,7 @@ All P0 gates must pass in a staging/pre-production environment before changing p
 - [ ] **P0-4. Cutover labels, entry point and documentation**
   - **Pass:** `App.vue` no longer describes Vue as a preview or vanilla as active, the page title/branding is finalized, and `web/README.md` is updated (remove "no Playwright dependency", stale "deferred to B2.6b" text and active-vanilla claims; document `npm test`, `test:browser`, build, API-base/CORS/CSP, deployment artifact and rollback). Root deployment/runbook docs describe serving `web/dist` instead of `frontend/` during cutover. Legacy `frontend/` files remain intact for rollback.
   - **Fail:** User-facing preview copy remains, or operator docs contradict the actual deployment path.
+  - **Status (B2.6c-2b, partial):** `web/README.md` now documents the hosting/API-base/CSP/CORS/rollback configuration. Preview copy in `App.vue`, the Vue workspace page title, root deployment runbook cutover switch and final branding remain open.
 
 - [ ] **P0-5. Parity decisions and manual accessibility/visual smoke**
   - **Pass:** The `/health` API Online/Offline indicator is restored in Vue or its removal is explicitly accepted in writing; the duplicate-warning punctuation difference is aligned or explicitly accepted; manual keyboard/focus/modal/Escape/backdrop/alert checks, RTL/Persian rendering and a cross-browser visual smoke test pass on the deployed build.
@@ -231,8 +239,8 @@ Rollback is a **frontend serving switch**, not a database/application rollback.
 | Auth, session, roles and permissions | Strong isolated coverage; earlier findings 1â€“5 fixed; real-backend/staging verification and residual-risk sign-off still required. |
 | API contract alignment | Committed OpenAPI/schema match current backend exactly; Vue wrappers align, but tested only against the mock API. |
 | Browser/unit validation | Strong local evidence: 163 Vue tests, 40 mock-browser tests, 63 legacy tests, typecheck and build pass. CI now runs Vue unit/UI, typecheck/build and provisioned-Chromium mock-browser tests (B2.6c-2a), pending first hosted run; not real-backend integration. |
-| Deployment/serving readiness | Not ready: no Vue static cutover path, API base/CORS/CSP/TLS unresolved; CI gates added pending hosted run. |
+| Deployment/serving readiness | Configuration prepared and locally validated by B2.6c-2b: same-origin production default, fail-fast API-base validation, placeholder nginx template with exact routes/SPA fallback/strict CSP/static headers and structural tests. No domain/TLS selected, nothing deployed, and staging/TLS/CSP/CORS verification remains pending; hosted CI run remains pending. |
 | Rollback readiness | Viable in principle because legacy remains intact and no backend/DB change is required, but not yet drilled in staging. |
-| **Overall** | **NO-GO for production cutover at `27d2619`.** Proceed as **Conditional Go** only after all P0 gates and the P1 rollback drill/risk sign-off pass. |
+| **Overall** | **NO-GO for production cutover at `f718532` after B2.6c-2b.** Proceed as **Conditional Go** only after all P0 gates and the P1 rollback drill/risk sign-off pass. |
 
-**Recommended next step:** Approve a separate implementation/operations batch to (1) define and test the Vue static serving/reverse-proxy/API-origin/CSP/CORS configuration, (2) add Vue unit/UI and browser tests to CI with deterministic browser provisioning, (3) update cutover labels and documentation, and (4) resolve or explicitly accept the `/health` and duplicate-copy parity decisions. Then run the real-backend staging acceptance and rollback drill before making Vue the default frontend.
+**Recommended next step:** Approve and run staging deployment of the built Vue `web/dist` behind the reviewed same-origin proxy template plus real-backend staging acceptance (P0-1/P0-2), confirm the hosted CI run (P0-3), finish cutover labels/root runbook updates (P0-4), resolve or explicitly accept the `/health` and duplicate-copy parity decisions (P0-5), then perform the rollback drill and residual-risk sign-off (P1) before making Vue the default frontend. Do not deploy to production or change DNS/live infrastructure without those approvals.

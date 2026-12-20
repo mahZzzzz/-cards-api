@@ -1,9 +1,12 @@
-# Cards Board — Vue 3 workspace (B2.0)
+# Cards Board — Vue 3 workspace
 
 Separate Vue 3 + TypeScript + Pinia + Vite workspace for the incremental
 frontend migration. The existing vanilla frontend in `../frontend/` is
-unchanged and remains the active application. Nothing in this workspace is
-mounted into `frontend/index.html`.
+unchanged and remains the active application until an approved cutover.
+Nothing in this workspace is mounted into `frontend/index.html`. B2.6c-2b
+prepares and validates same-origin hosting and API-origin configuration; it
+does not deploy a server, choose a production domain or switch production
+traffic.
 
 ## Commands
 
@@ -23,7 +26,11 @@ npm run openapi:generate
   `http://127.0.0.1:5173`. The dev server proxies `/auth`, `/cards`, `/health`,
   `/prd` and `/assistant` to `http://127.0.0.1:8000` so no backend CORS change
   is needed.
-- `npm run build` runs the TypeScript/Vue typecheck and writes `web/dist/`.
+- `npm run build` runs the TypeScript/Vue typecheck, validates the configured
+  production API base URL, and writes the deployable static bundle to
+  `web/dist/` (gitignored).
+- `npm test` runs the Vue unit/UI suites plus the API-configuration and
+  deployment-template validation tests.
 - `npm run openapi:generate` exports the existing FastAPI application's
   OpenAPI document to `src/api/openapi.json` without starting Uvicorn, entering
   the application lifespan, or opening a database connection, then regenerates
@@ -48,10 +55,153 @@ npm run openapi:generate
   on Windows without activation run
   `..\.venv\Scripts\python.exe scripts\export_openapi.py` from `web/`.
 
-Set `VITE_CARDS_API_BASE_URL` in a local `web/.env.local` (not committed) to
-override the API base URL. In development the default is the same-origin Vite
-proxy (empty base URL); production builds default to
-`http://127.0.0.1:8000`, matching the existing vanilla frontend.
+## API base URL configuration
+
+`VITE_CARDS_API_BASE_URL` is a build-time setting. If unset or blank, both
+development and production use the same origin that served the Vue bundle
+(empty base URL):
+
+- In development, Vite's proxy (above) forwards the API routes to the local
+  FastAPI process, so the browser still calls the same origin.
+- In production, the reverse proxy serves `web/dist` and forwards the API
+  routes to FastAPI on the same origin. There is **no** browser-facing
+  `http://127.0.0.1:8000` default for production builds.
+
+For an explicitly configured build:
+
+- Same-origin proxying is recommended: `VITE_CARDS_API_BASE_URL=/` normalizes
+  to the same-origin empty base. A root-relative path such as `/cards-api`
+  (without `//`, queries, fragments, whitespace or backslashes) also works if
+  the reverse proxy mounts the API under that prefix.
+- A genuinely cross-origin API requires an absolute `https://` URL with no
+  embedded credentials, query string or fragment. Production builds reject
+  `http://` URLs and `localhost`/loopback hosts. Development overrides may
+  still use `http://` (for example a local API on another port).
+- Malformed or unsafe values fail `npm run build` with an
+  `Invalid VITE_CARDS_API_BASE_URL: ...` error instead of silently shipping a
+  broken bundle. Error messages never echo embedded credentials.
+
+Examples from `web/`:
+
+```powershell
+$env:VITE_CARDS_API_BASE_URL = '/'
+npm run build
+```
+
+```bash
+VITE_CARDS_API_BASE_URL=/ npm run build
+```
+
+Do not commit a `.env` or `.env.local` file with deployment values. `vite
+preview` is a local preview tool only: it has no API proxy and is not the
+production hosting configuration.
+
+## Production hosting configuration
+
+The prepared reference configuration is
+[`deploy/nginx.cards-vue.conf.example`](deploy/nginx.cards-vue.conf.example).
+It is a **placeholder template only**: it uses `cards.example.invalid`,
+example certificate paths and an example `web/dist` path, is not installed or
+wired anywhere, and must be adapted and verified in staging by the operator
+after the cutover approvals. A real production domain and TLS certificates
+have deliberately not been selected.
+
+### Chosen approach: same-origin static hosting + reverse proxy
+
+Serve the built Vue `web/dist/` as static files and proxy the FastAPI routes
+on the same origin. This avoids browser cross-origin API calls, avoids
+extending the backend CORS allow-list for an unknown production domain, and
+lets the reverse proxy own TLS, HSTS, CSP and static security headers.
+
+Build for this layout from `web/`:
+
+```bash
+VITE_CARDS_API_BASE_URL=/ npm run build
+```
+
+### Routes forwarded to FastAPI
+
+Only the API routes used by the Vue app are forwarded. The path, HTTP method,
+query string, request body and `Authorization`/`Content-Type` headers must be
+preserved (`proxy_pass` must not rewrite or strip the API prefix).
+
+| Route | Methods | Behavior |
+| --- | --- | --- |
+| `/auth/*` | `GET`, `POST`, `OPTIONS` | FastAPI: `/auth/login`, `/auth/logout`, `/auth/me` |
+| `/cards` | `GET`, `POST`, `OPTIONS` | FastAPI: list/create cards |
+| `/cards/*` | `GET`, `PATCH`, `DELETE`, `OPTIONS` | FastAPI: card item and `/cards/{card_id}/comments` (comments also `POST`) |
+| `/health` | `GET`, `OPTIONS` | FastAPI health check (exact path, not as an SPA fallback) |
+| `/prd/*` | `POST`, `OPTIONS` | FastAPI: `/prd/preview` multipart upload |
+| `/assistant/*` | `POST`, `OPTIONS` | FastAPI: `/assistant/chat` |
+
+The template matches `/auth`, `/cards`, `/prd` and `/assistant` with path
+boundaries plus exact `/health`. The proxy body limit must allow the backend's
+10 MB PRD upload limit plus multipart overhead (the template uses
+`client_max_body_size 12m`). FastAPI's `GET /` JSON root route is **not**
+forwarded: `/` is the Vue `index.html`. In production FastAPI disables
+`/docs`, `/redoc` and `/openapi.json`, and the template does not expose them.
+
+### Static and SPA fallback behavior
+
+- `GET /` and `GET /index.html` serve `web/dist/index.html` with
+  `Cache-Control: no-cache` so a deployment or rollback cannot leave a stale
+  entry referencing old hashed assets.
+- `/assets/*` serves Vite's content-hashed files with long-lived immutable
+  caching. A missing `/assets/...` file returns a real `404` and must never
+  fall back to `index.html`.
+- Other non-proxied `GET`/`HEAD` paths fall back to `/index.html` for SPA
+  history routing. Proxied API prefixes and exact `/health` take precedence
+  and are never sent to the SPA fallback. The current Vue app has one entry at
+  `/`, so this is forward-compatible behavior rather than a required router.
+- Keep legacy `frontend/` intact. Rollback is a proxy/static-root switch back
+  to `frontend/` with the same origin, not a backend or database rollback.
+
+### HTTPS, security headers and CSP
+
+- Terminate TLS at the reverse proxy, redirect HTTP to HTTPS, and use
+  TLS 1.2/1.3. Set `Strict-Transport-Security` only on HTTPS responses (the
+  template uses `max-age=31536000`; add `includeSubDomains`/`preload` only
+  after the domain owner approves them). FastAPI does not emit HSTS.
+- Static Vue responses need their own headers because FastAPI's middleware
+  only covers API responses: `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, plus HSTS and CSP.
+- The template CSP is:
+  `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`.
+  It allows the local Vue bundle and same-origin API calls without
+  `unsafe-inline` or `unsafe-eval`. If a cross-origin API is explicitly
+  approved later, add only that exact `https://` origin to `connect-src` and
+  re-verify the build.
+- Proxied API responses keep FastAPI's own security headers and production CSP
+  (`default-src 'none'; frame-ancestors 'none'`); the static CSP must not
+  overwrite them. In nginx, `add_header` in a location overrides server-level
+  `add_header`, so the template repeats the static headers in each static
+  location and leaves API headers to FastAPI (with server-level HSTS inherited
+  by the proxy locations).
+- Verify headers and TLS with staging checks; the repository tests only
+  validate the placeholder template structure, not a live nginx/TLS setup.
+
+### CORS implications
+
+- **Same-origin (preferred):** the browser calls the API on the origin that
+  served the bundle, so no CORS preflight or production-origin allow-list
+  entry is needed. Authentication remains bearer-token based in per-tab
+  `sessionStorage` (`allow_credentials=False`), not cookies.
+- **Cross-origin (alternative, not configured):** an absolute
+  `VITE_CARDS_API_BASE_URL=https://...` build also requires adding the exact
+  frontend origin to the backend `CORSMiddleware` allow-list in `app/main.py`
+  (currently only three localhost origins), deploying that reviewed backend
+  change, and adding the API origin to the CSP `connect-src`. Do not use a
+  wildcard origin. That backend change requires separate approval and is not
+  part of this workspace.
+
+### Remaining approval gates
+
+No production cutover has been performed. Before serving Vue in production,
+`CUTOVER_READINESS.md` still requires real-backend staging acceptance, staged
+verification of this serving/TLS/CSP/CORS configuration, a hosted CI run,
+cutover labels/root deployment documentation, parity decisions, and the
+rollback drill/residual-risk sign-off. Local mock-browser and configuration
+tests do not replace those gates.
 
 ## API types and client
 
@@ -66,6 +216,8 @@ proxy (empty base URL); production builds default to
 - `src/api/instance.ts` binds the shared Vue transport to the Pinia auth store:
   tokens are read only from that store and 401s are routed through its central
   handler.
+- `src/config/api.ts` / `src/config/apiBaseUrl.ts` resolve and validate the
+  API base URL; the production default is the same origin.
 - `src/stores/auth.ts` is the single Vue auth/session owner. It restores and
   persists the legacy per-tab `sessionStorage` entry `cardsBoardSession`
   (never `localStorage`), exposes the verified user id/role/username,
@@ -103,5 +255,7 @@ proxy (empty base URL); production builds default to
   lockfile, TypeScript config and Vite dev/preview servers. Browser acceptance
   tests live in `e2e/` and run only against the disposable mock API, locally
   via `npm run test:browser` and in CI against Playwright's installed Chromium.
+  The reference hosting template lives in `deploy/` and is not deployed by the
+  workspace.
 - **Data and secrets**: no database, migration, `.env`, or external AI API
   changes belong in this workspace.
