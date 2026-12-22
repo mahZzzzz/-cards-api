@@ -1,10 +1,15 @@
 # ADR 0002: Agent Runner contract and disabled-by-default safety boundary
 
-- **Status:** Contract accepted for C1a and C1b; execution **not implemented and disabled**
+- **Status:** Contract accepted for C1a and C1b; C1c-1 documentation
+  reconciles the contract/policy with the provided instructor requirements;
+  execution **not implemented and disabled**
 - **Date:** 2026-12-22
-- **Branch:** `feature/agent-runner`
-- **Scope:** Cards API (`cards-api`) — Agent Runner C1a/C1b only
-- **Related:** `docs/adr/0001-router-service-repository.md`, `spec.md`,
+- **Branch:** `feature/agent-runner` (C1c-1 expected HEAD `56b149b`)
+- **Scope:** Cards API (`cards-api`) — Agent Runner C1a/C1b contract plus
+  C1c-1 documentation alignment only
+- **Related:** `docs/adr/0001-router-service-repository.md`,
+  `docs/adr/0003-agent-runner-policy-decision-review.md`,
+  `docs/adr/0004-agent-runner-requirements-traceability.md`, `spec.md`,
   `architecture.md` §18–§21, `tests/test_agent_runner_safety.py`,
   `tests/test_agent_runner_lifecycle.py`
 
@@ -36,6 +41,48 @@ accounts and credentials remain unissued outside isolated tests.
 C1a therefore establishes **only** a focused contract, security decisions,
 and a minimal disabled-by-default configuration/refusal boundary with tests.
 It deliberately implements no execution path.
+
+### C1c-1 requirement reconciliation (documentation only)
+
+C1c-1 reconciles ADR 0002 and ADR 0003 with the instructor's Zero Magic
+Internship Plan and teaching materials. The original instructor HTML files are
+not present in the tracked repository, so requirements R1–R16 are cited as the
+**prompt-provided source summaries** (C1c-1, 2026-12-22) and source
+verification is **pending**. The full matrix is in
+`docs/adr/0004-agent-runner-requirements-traceability.md`.
+
+Key corrections recorded here (none implemented or enabled):
+
+- **Target workflow is six stages** — Spec → Ready → Building → Checks →
+  Validation → Done — while the current repository has five stages
+  (`spec → ready → in_progress → review → done`). The mismatch, including the
+  "returns work for correction" requirement versus the current no-backward /
+  no-rework rule (N-7 decision 3), is documented but **the state machine is not
+  modified**.
+- **Human spec approval before `Ready` is the established eligibility gate.**
+  The previous assumption that every Runner execution requires an additional
+  explicit human/admin-only approval is corrected. A separate per-run approval
+  is **not mandatory** unless a later documented product decision adopts one;
+  the C1b pure approval model is preserved as an available contract, not a
+  mandatory production gate.
+- **Scoped automated branch creation, commits, pushes, and PR creation are
+  eventual Runner requirements**, not prohibited. Autonomous merge remains
+  prohibited; CI plus a separate reviewer agent validate against acceptance
+  criteria; the coding agent cannot validate its own work; a human reviews the
+  diff and authorizes merge or returns the work.
+- **Atomic card claiming, idempotency, transactional run records, and safe
+  recovery are required Runner design capabilities**, not deferrable details.
+- **Gitea versus GitHub:** the instructor materials describe Gitea as the Git
+  source of truth while this repository uses GitHub. This is recorded as an
+  infrastructure alignment decision, not a completed migration.
+- Every run must have its own container, scoped token, turn limit, budget cap,
+  isolated worktree, traceable sanitized logs, clear failure handling, and
+  bounded resource usage. Numerical values (for example, the illustrative
+  "30 maximum turns") are not automatically fixed instructor values.
+
+C1c-1 is documentation-only: `AGENT_RUNNER_ENABLED` stays disabled by default,
+`AgentRunner.request_execution` still refuses every call, and no Runner
+functionality is implemented or enabled.
 
 ## Decision
 
@@ -75,6 +122,14 @@ C1b adds only an immutable in-memory request state model and approval
 validation helpers. There is no database table/model, FastAPI route, process,
 background task, worktree, Git operation, network call, or credential
 provisioning.
+
+**C1c-1 interpretation:** the C1b request/approval model is preserved as a
+pure, available contract. Per the instructor requirement summaries, human
+approval of a spec before `Ready` is the Runner eligibility gate; a separate
+per-run approval record must **not** be made mandatory for every execution
+without a documented product decision. If a future product decision adopts an
+optional approval gate, the C1b binding, expiry, non-agent, and replay checks
+apply and the open P2/P3/P6 decisions in ADR 0003 must be resolved.
 
 ### Implemented state model
 
@@ -179,31 +234,53 @@ Implemented pure API in `app/agent_runner.py`:
 
 ### Responsibilities of a future, separately approved runner
 
-1. Accept only an explicit, authenticated human execution request for a
-   specified card and agent identity, after the required approval gate.
-2. Prepare a fresh, isolated, per-task workspace and enforce the sandbox,
-   resource, filesystem, Git, network, and credential restrictions below.
-3. Execute the approved task within fixed resource limits and report a
-   sanitized terminal result and audit trail back through the API.
-4. Support cancellation and deterministic cleanup of any process tree,
-   temporary workspace, and task-scoped credentials.
+Reconciled in C1c-1 with the instructor requirement summaries (R1–R16):
 
-None of these responsibilities are implemented in C1a.
+1. Operate on **eligible Ready cards** whose specifications were written and
+   approved by humans (R2–R3), subject to any approved assignment/eligibility
+   policy; claim a card **atomically so exactly one claimant wins** (R12) and
+   handle retries/duplicate requests/webhooks **idempotently** (R14).
+2. Prepare a fresh, isolated per-run **container and Git worktree** on a
+   dedicated branch (R4–R6), enforcing the sandbox, resource, filesystem, Git,
+   network, and credential restrictions below.
+3. Execute headlessly with a per-run **scoped token, turn limit, and budget
+   cap** (R5) within bounded resource usage, preserving **transactional
+   consistency** for run-related database changes (R13), sanitized traceable
+   logs, clear failure handling, and safe recovery (R14–R15).
+4. On successful work, produce a **commit, pushed branch, and pull request**
+   using scoped automation (R7); require **CI and a separate reviewer agent**
+   to check the PR against acceptance criteria (R8); ensure the coding agent
+   cannot validate its own work (R9); and require **human review of the diff**
+   to authorize merge or return the work for correction (R10).
+5. Never merge autonomously (R11); support cancellation and deterministic
+   cleanup of any process tree, temporary workspace, worktree, and task-scoped
+   credentials.
+
+None of these responsibilities are implemented in C1a, C1b, or C1c-1.
+A separate per-run approval gate is **not** listed as mandatory: the C1b
+approval model remains an available pure contract unless a documented product
+decision adopts it.
 
 ### Non-responsibilities
 
 The runner must **not**:
 
 - decide card workflow legality or roles, approve a spec (`spec → ready`),
-  complete a card (`review → done`), or bypass `PATCH /cards/{card_id}`;
+  complete a card (`review → done`), validate its own work, authorize/perform
+  a merge, or bypass `PATCH /cards/{card_id}`;
 - act as the source of truth for cards, comments, sessions, quotas, or audit
   policy;
-- create user accounts, agent accounts, passwords, sessions, or tokens;
-- silently pick up cards, poll, run background workers, or start on
-  application startup;
+- create user accounts, agent accounts, passwords, sessions, or unexpected
+  credentials outside the approved scoped per-run mechanism;
+- in C1a/C1b/C1c-1 (and any future phase without approved pickup): poll, run
+  background workers, spawn processes, or start on application startup;
+  a future approved Runner must pick up only eligible cards through the
+  approved atomic claim path, never silently take ineligible/stale cards;
 - write `cards.db`, `.env`, production configuration, or secrets;
-- push, merge, force-push, delete branches, create PRs, deploy, or cut over
-  production infrastructure without a separate approved design.
+- merge, force-push, delete branches, write protected branches, deploy, or cut
+  over production infrastructure; autonomous merge is **always prohibited**.
+  Scoped automated branch creation, commit, push, and PR creation are eventual
+  Runner requirements (R7), not current capabilities and not autonomous merge.
 
 ## Agent identity and permissions
 
@@ -235,70 +312,119 @@ unchanged.
 
 Current approved baseline:
 
-- Humans (`admin` or `member`) approve a spec (`spec → ready`) and complete a
-  card (`review → done`) through the normal card API.
+- Humans (`admin` or `member`) write cards and approve a spec (`spec → ready`)
+  and complete a card (`review → done`) through the normal card API.
 - An `agent` token cannot perform those two moves.
 - The Board Assistant is read-only; proposals require explicit human
   confirmation through normal endpoints (N-7 decision 6).
 - The runner must never mutate card state directly; any future card update
   must go through the same authorized card service/API path.
 
-Required for any future execution phase (proposed, not implemented):
+Required for any future execution phase, reconciled in C1c-1 with the
+instructor requirement summaries (proposed/not implemented):
 
-- Execution must be triggered by an explicit authorized human action, never
-  automatically by card status, assignment, startup, or a scheduler.
-- The request must identify the card, the agent identity, and the human actor
-  in an auditable record.
-- The runner may not self-approve a spec or self-validate its own work.
+- A human-written and human-approved specification makes a card `Ready`; the
+  Runner picks up **eligible `Ready` cards** (R2–R3). Pickup mechanism
+  (worker poll/queue/explicit dispatch) is an engineering/product decision,
+  not a mandate for a separate per-run admin-only approval.
+- **No mandatory additional per-run approval:** the C1b request/approval model
+  is preserved as an available pure contract. Do not require a separate
+  per-run approval record for every execution unless a documented product
+  decision says so (correcting the earlier ADR 0002 assumption).
+- Every run has its own container, scoped token, turn limit, budget cap, and
+  isolated worktree on a dedicated branch (R4–R6).
+- Successful work produces a commit, pushed branch, and pull request; CI and
+  a separate reviewer agent check it against acceptance criteria (R7–R8).
+- The coding agent may not validate its own work; a human reviews the diff and
+  authorizes merge or returns the work for correction; **no autonomous merge**
+  (R9–R11).
+- Run claiming is atomic with exactly one winner; retries/duplicate
+  requests/webhooks are idempotent; run-related database changes are
+  transactional; recovery is safe (R12–R14).
+
+### Workflow mismatch (documented, not changed)
+
+The target workflow has six stages (Spec → Ready → Building → Checks →
+Validation → Done), while the current state machine has five stages (`spec →
+ready → in_progress → review → done`) and forbids backward moves/rework.
+"Returns the work for correction" (R10) therefore conflicts with N-7 decision
+3. C1c-1 documents this mismatch and does **not** modify the state machine;
+the six-stage mapping and rework path require an explicit product decision
+(see ADR 0004).
 
 ### Unresolved approval decision (do not invent)
 
 The project has not approved:
 
 - whether a human other than the card's implementer/requester must perform
-  independent validation for `review → done` (no independent-approval rule is
-  added here; Batch D explicitly leaves human approval rules unchanged);
-- whether a separate per-execution approval record is required in addition to
-  a card's `ready` status, and who may grant/revoke it;
-- whether a human assignee or an admin must confirm any execution or status
-  move beyond the existing Batch D gate;
+  independent spec approval or independent validation for `review → done`
+  (no independent-approval rule is added here; Batch D explicitly leaves
+  human approval rules unchanged);
+- the six-stage mapping, `Checks`/`Validation` semantics, and the
+  return-for-correction/rework transition;
+- whether an **optional** separate per-execution approval gate is ever adopted
+  in addition to human-approved `Ready` eligibility, and if so who may
+  approve/revoke it, requester independence, and TTL/revocation (it is **not**
+  required by default);
 - who may cancel an in-flight execution (requester, card assignee, any
-  member, or admin only).
+  member, or admin only) and how partial work is handled;
+- reviewer-agent identity/permissions and which human role(s) authorize merge.
 
-C1a does not choose these policies and contains no endpoint or UI claiming
-they exist.
+C1a/C1b/C1c-1 do not choose these policies and contain no endpoint or UI
+claiming they exist.
 
 ## Future execution lifecycle proposal (not implemented)
 
-**Status: proposal only — C1b implements the request/approval/terminal model
-above, but no execution, preparation, running, cleanup, or worker behavior.**
+**Status: proposal only — C1b implements the pure request/approval/terminal
+model above as an available contract, but no execution, preparation, running,
+claiming, worker, or cleanup behavior. A separate per-run approval gate is not
+mandatory by default (C1c-1 correction); human-approved `Ready` is the
+established eligibility point.**
 The future execution states (`preparing`, `running`, `succeeded`, `failed`,
 `timed_out`, and cleanup) require separate approval before implementation and
 must remain unreachable from the C1b refusal boundary.
 
-1. **Requested → awaiting approval → approved/rejected/cancelled/expired** —
-   implemented as the pure C1b state model above. Creating or approving a
-   record starts no process.
-2. **Preparing (future only)** — after explicit authorization and any future
-   approved execution phase, create an isolated workspace and task-scoped
-   environment outside the application repository and data files. Failure
+1. **Optional request/approval model (implemented pure contract)** —
+   `requested → awaiting approval → approved/rejected/cancelled/expired` as in
+   C1b. Creating or approving a record starts no process. A future Runner is
+   not required to place a separate per-run approval gate before claiming an
+   eligible `Ready` card; if a documented product decision adopts one, this
+   model is available and the open P2/P3/P6 policies must be resolved.
+2. **Eligible Ready pickup and atomic claim (future only)** — Runner picks up
+   an eligible `Ready` card whose spec a human approved (R2–R3), subject to
+   approved assignment/eligibility policy, and claims it through an atomic
+   single-winner transaction (R12). Duplicate requests/retries are
+   idempotent (R14) and run-related writes are transactional (R13). Failure
+   cleans up/fails closed with no partial claim.
+3. **Preparing (future only)** — create an isolated per-run container and
+   fresh Git worktree/clone on a dedicated branch outside the application
+   repository and data files, with task-scoped credentials (R4–R6). Failure
    cleans up and fails closed.
-3. **Running (future only)** — execute only the approved task under the
-   resource limits and sandbox rules below. Only one execution per card (and a
-   global cap) unless a later decision approves otherwise.
-4. **Execution terminal (future only)** — `succeeded`, `failed`, `cancelled`,
-   or `timed_out`; record a sanitized result and audit event. The runner never
-   auto-moves the card.
-5. **Cleanup (future only)** — stop the process tree, revoke task-scoped
-   permissions, and remove the ephemeral workspace. Cleanup failures fail
-   closed and are audited.
+4. **Running (future only)** — execute headlessly only the claimed task under
+   the per-run scoped token, turn limit, budget cap, and resource limits
+   below (R5, R15). Only one active execution per card (and approved global
+   cap); never run duplicate concurrent work for the same card.
+5. **Delivery and validation (future only)** — successful work produces a
+   commit, pushed branch, and pull request (R7); CI and a separate reviewer
+   agent check it against acceptance criteria (R8); the coding agent cannot
+   validate its own work (R9). A human reviews the diff and authorizes merge
+   or returns the work for correction (R10). Autonomous merge is prohibited
+   (R11); the Runner never auto-moves the card to `done`.
+6. **Execution terminal (future only)** — `succeeded`, `failed`, `cancelled`,
+   `timed_out`, or recovery-required; record a sanitized traceable result and
+   audit event, with clear failure handling (R15). Safe recovery from stale
+   claims/leases requires an explicit audited transition, never silent
+   duplicate execution.
+7. **Cleanup (future only)** — stop the process tree, revoke task-scoped
+   permissions and per-run credentials, and remove the ephemeral workspace/
+   worktree. Cleanup failures fail closed and are audited.
 
 **Cancellation:** C1b implements only the pure `{requested, awaiting_approval,
 approved} → cancelled` state transition with structurally validated actor
 IDs. A future execution phase would add stopping a running process tree,
 preventing further workspace/Git/network actions, and cleanup. Cancellation
 authority (requester, card assignee, any member, or admin only) and what
-happens to partial work remain open instructor decisions; C1b invents no
+happens to partial work remain open product decisions; C1b invents no
 production cancellation policy. C1b has no in-flight execution to cancel.
 
 ## Workspace, Git, filesystem, network, and credential restrictions
@@ -308,25 +434,42 @@ performs none of these operations**.
 
 ### Workspace and filesystem
 
-- Per-task workspace in an ephemeral, isolated directory **outside** the
-  application repository and outside the database/secret locations.
+- Each run gets its own isolated **container** and an ephemeral workspace
+  (including a per-run Git worktree/clone) **outside** the application
+  repository and outside the database/secret locations (R4–R6).
 - Never mount, copy, read, or write `cards.db`, `.env`, `.env.*`, API keys,
   bootstrap credentials, production database URLs, or host credential files.
 - Restrict reads/writes to the task workspace (and a read-only checkout where
   later approved); reject path traversal and symlink escapes.
-- Enforce bounded disk usage and clean up the workspace after terminal state.
+- Enforce bounded disk usage and clean up the container/workspace after
+  terminal state.
 
 ### Git
 
-- C1a performs **no** Git operation: no worktree creation, branch creation,
-  checkout, commit, push, pull, merge, rebase, tag, PR creation, or remote
-  access.
-- A future approved runner may operate only in an isolated clone/worktree
-  created for the task, never in the shared working tree or on protected
-  branches. Pushing, merging, PR creation, destructive Git operations, and
-  production ref updates require a separate explicit approval decision.
+- C1a/C1b/C1c-1 perform **no** Git operation: no worktree creation, branch
+  creation, checkout, commit, push, pull, merge, rebase, tag, PR creation, or
+  remote access.
+- **Eventual Runner requirements (R4, R6, R7, R8, R11):** a coding agent works
+  headlessly on a **dedicated branch** in an isolated **Git worktree**; on
+  successful work the Runner produces a **commit, pushed branch, and pull
+  request** using scoped automation. CI and a separate reviewer agent check
+  the PR against acceptance criteria; the coding agent cannot validate its
+  own work; a human reviews the diff and authorizes merge or returns the work
+  for correction.
+- **Prohibited:** autonomous merge, force-push, branch deletion, protected
+  branch writes, production ref updates, and deploy/cutover remain forbidden.
+  Scoped branch creation, commit, push, and PR creation are **not**
+  autonomous merge and are required eventual capabilities; exact branch
+  naming, protected-branch rules, PR template, and remote policy require an
+  approved design.
+- **Git source of truth alignment:** the instructor materials describe
+  **Gitea** as the Git source of truth while this repository currently uses
+  **GitHub**. This is an infrastructure alignment decision to be recorded
+  before remote/CI integration; no migration, credential change, or network
+  access has been performed (R7–R8; ADR 0004).
 - No persistent Git credentials are injected; any future short-lived Git
-  authorization must be task-scoped, minimal, auditable, and approved.
+  authorization must be per-run scoped, minimal, auditable, and approved. The
+  current phase performs no Git operation and changes no remote.
 
 ### Network
 
@@ -340,17 +483,23 @@ performs none of these operations**.
 
 ### Credentials and secrets
 
-- C1a creates **no** agent credentials, API keys, passwords, sessions, tokens,
-  or service accounts.
+- C1a/C1b/C1c-1 create **no** agent credentials, API keys, passwords,
+  sessions, tokens, or service accounts.
+- **Per-run scoped token required (R5):** every future run must have its own
+  scoped token (and task-scoped repository/model credentials as needed). The
+  exact issuance, storage, TTL, rotation, revocation, and operator
+  provisioning workflow is an open design/security decision, not fixed by the
+  instructor's illustrative examples.
 - No production credentials, personal credentials, or application secrets are
   placed in the runner environment; do not inherit the host environment
   wholesale.
-- Any future model/provider or repository credential must be task-scoped,
-  short-lived, least-privilege, redacted from logs/output, and approved before
-  implementation. Production credentials are explicitly unresolved and
-  forbidden by default.
+- Any future model/provider or repository credential must be per-run scoped,
+  short-lived, least-privilege, server-hashed where stored, revocable,
+  redacted from logs/output, and approved before implementation. Production
+  credentials are explicitly unresolved and forbidden by default.
 - Agent account passwords/tokens remain operator-provisioned only in isolated
-  tests until a later review approves real provisioning.
+  tests until a later review approves real provisioning; no credentials are
+  issued by the Runner contract phases.
 
 ## Audit and resource-limit requirements
 
@@ -366,15 +515,28 @@ logger, with safe metadata only:
   content, instructions, paths, prompts, environment values, tokens, and
   secrets never enter the payload.
 - A future runner must add sanitized audit events for request denial,
-  authorization, start, cancellation, completion/failure, timeout, resource
-  limit enforcement, cleanup failure, and any Git/network action; events must
-  never include credentials, command output secrets, card content, or raw
-  exception text.
+  eligibility/claim start and conflict, idempotent replay, authorization,
+  start, cancellation, retry/recovery, completion/failure, timeout, resource
+  limit/budget/turn limit enforcement, cleanup failure, and any Git/PR/network
+  action; events must never include credentials, command output secrets, card
+  content, or raw exception text. Runs need traceability and clear failure
+  handling (R14–R15).
 - Audit events are currently process-local logs with no shipping/alerting
   (architecture.md §9/§13); a future runner must not assume alerting exists.
+  Sanitized logging is required; retention/shipping/alerting values remain
+  open policy.
 
-### Resource limits (requirements; numeric values require approval)
+### Resource limits (capabilities required; numeric values are proposals)
 
+Per-run container, scoped token, turn limit, budget cap, bounded resource
+usage, and clear failure handling are required capabilities (R5, R15). Exact
+numeric values and container/infrastructure settings are engineering/operator
+choices unless explicitly approved; examples such as **30 maximum turns** are
+illustrative, not automatically mandatory fixed values.
+
+- Per-run **turn limit** and **budget cap** enforced fail-closed; values
+  configurable and validated like `AGENT_RUNNER_ENABLED` (proposed, not
+  implemented).
 - Wall-clock execution timeout with forced termination of the entire process
   tree.
 - Global and per-card concurrency cap; proposed initial cap is one at a time,
@@ -383,59 +545,97 @@ logger, with safe metadata only:
   and captured stdout/stderr size.
 - Per-agent and per-user execution quotas/rate limits (proposed, not
   implemented), recorded safely and bounded like existing AI quotas.
-- Fail closed on limit enforcement, cancellation, or cleanup failure; never
-  continue in an unbounded or partially sandboxed state.
+- Fail closed on limit enforcement, cancellation, cleanup failure, or
+  recovery failure; never continue in an unbounded or partially sandboxed
+  state.
 
-## Consequences and safety guarantees of C1a
+## Consequences and safety guarantees of C1a/C1b/C1c-1
 
 - Existing backend, Vue frontend, legacy frontend, API contracts,
-  authorization, workflow rules, audit events, and schema/migrations are
-  unchanged.
-- Runner execution is disabled by default and refused in every C1a state;
-  even a truthy `AGENT_RUNNER_ENABLED` cannot execute because no executor is
-  implemented.
+  authorization, workflow rules (including the existing five-stage state
+  machine), audit events, and schema/migrations are unchanged by C1a/C1b and
+  **not modified by C1c-1** (documentation only).
+- Runner execution is disabled by default and refused in every C1a/C1b/C1c-1
+  state; even a truthy `AGENT_RUNNER_ENABLED` cannot execute because no
+  executor is implemented.
 - Invalid configuration raises `AgentRunnerConfigurationError` rather than
   enabling or falling back to execution.
 - Importing, constructing, or calling the refusal boundary starts no process
   or thread, creates no agent credentials or database rows, performs no Git
   or network operation, and logs one sanitized refusal event.
-- Any future phase adding real execution must first resolve the open product
-  decisions below, add explicit approval boundaries, and keep the default
-  disabled.
+- Any future phase adding execution, persistence, claiming, or worker
+  behavior must first resolve the minimum open decisions in ADR 0003/0004
+  and keep the default disabled until a separately approved phase implements
+  and enables execution.
 
 ## Explicit unresolved product decisions requiring approval
 
-The following decisions are deliberately **not** made in C1a or C1b:
+The following decisions are deliberately **not** made in C1a, C1b, or C1c-1.
+C1c-1 updates several items to reflect the provided instructor requirement
+summaries and clearly labels engineering recommendations as unapproved:
 
-1. **Agent ownership/assignment scope:** may an agent read/edit/move only
-   cards assigned to its `assignee_id`, or the whole shared board?
-2. **Independent validation/approval:** must a different human approve
-   `spec → ready` or validate `review → done`, or may the requester/builder
-   self-approve under the existing human rules? C1b likewise does not decide
-   whether the execution approver must be independent from the requester.
-3. **Per-execution approval record:** is card `ready` status sufficient to
-   authorize execution, or is a separate explicit human approval (and
-   revocation path) required? C1b models an explicit approval record but does
-   not add persistence, an API, or a revocation flow.
-4. **Cancellation authority:** who may cancel a running task and what happens
-   to partial work? C1b validates only actor ID/role shape on the pure
-   cancellation transition and grants no production cancellation authority.
-5. **Production credentials and infrastructure:** what (if any) task-scoped
-   credentials, repository remotes, model provider access, network
-   allow-lists, or deployment permissions are permitted, and who provisions
-   and rotates them?
-6. **Execution storage/schema:** where task lifecycle state and audit events
-   live (new table/migration vs. external store) and retention/alerting. C1b
-   deliberately adds no persistent model or migration.
-7. **Resource limits:** exact timeout, CPU/memory/disk/output caps,
-   concurrency, and quota values.
-8. **Git delivery policy:** whether the runner may create branches/commits,
-   push branches, or open PRs, and which protected branches/targets are
-   allowed.
-9. **Future execution states:** how an approved request would enter
-   `preparing`/`running`/`succeeded`/`failed`/`timed_out` and cleanup,
-   including concurrency, sandbox enforcement, and which actor triggers the
-   future execution boundary. Not defined or implemented in C1b.
+1. **Workflow alignment and rework:** the instructor target has six stages
+   (Spec → Ready → Building → Checks → Validation → Done) and a human may
+   "return work for correction", whereas the current state machine has five
+   stages and forbids backward moves/rework (N-7 decision 3). Mapping, stage
+   semantics, API/frontend/schema impact, and the correction path require an
+   explicit product decision; the state machine is unchanged now.
+2. **Agent ownership/assignment scope:** may an agent read/edit/move only
+   cards assigned to its `assignee_id`, or the whole shared board? Also which
+   `Ready` cards are eligible for Runner pickup/claim? The existing shared
+   board policy stands until decided; assignment-scoping for Runner
+   eligibility is a product decision (engineering recommendation in ADR 0004).
+3. **Independent human approval:** must a different human approve
+   `spec → ready` or validate `review → done`, or may a human
+   requester/builder self-approve under existing rules? The instructor
+   requirement establishes human-written/human-approved specs before Ready
+   and human diff/merge review; it does not by itself add a different-human
+   rule to the existing card API.
+4. **Separate per-run approval (not mandatory by default):** the instructor
+   requirements make human-approved `Ready` the eligibility point and the
+   Runner picks up eligible `Ready` cards (R2–R3). A separate per-execution
+   approval record is **not** required unless a documented product decision
+   adopts one. The C1b pure approval contract remains available; if adopted,
+   requester independence, approver roles, TTL/revocation, and persistence
+   must be decided. Do not make it a mandatory admin-only gate by assumption.
+5. **Cancellation and correction authority:** who may cancel a running task,
+   who may return work for correction, which human role(s) authorize merge,
+   and what happens to partial work? C1b validates only actor ID/role shape on
+   the pure cancellation transition and grants no production authority.
+6. **Reviewer agent identity and acceptance criteria:** how a separate
+   reviewer agent is identified/authorized separately from the coding agent
+   (single `agent` role currently), and how structured acceptance criteria
+   are supplied to CI/reviewer (cards currently have no dedicated field).
+7. **Git source-of-truth alignment and delivery workflow:** the instructor
+   materials describe Gitea while the repository uses GitHub; decide the
+   infrastructure alignment (not a completed migration). Scoped branch
+   creation, commit, push, and PR creation are eventual required Runner
+   capabilities on non-protected branches; exact branch/protected-branch/PR/
+   CI rules, credentials, and remote setup need an approved design.
+   Autonomous merge, force-push, branch deletion, protected-branch writes,
+   and deploy remain prohibited.
+8. **Production credentials and infrastructure:** what per-run scoped tokens,
+   repository/model credentials, network allow-lists/offline mirrors, and
+   deployment permissions are permitted, and who provisions/rotates/revokes
+   them? Per-run scoped token capability is required; provisioning details
+   remain open.
+9. **Execution storage/schema and traceability:** run records, claims,
+   idempotency keys, and sanitized audit storage need a reviewed additive
+   schema/migration (SQLite/Alembic parity; PostgreSQL offline SQL only if
+   approved). Transactional consistency, idempotency, traceability, safe
+   recovery, and sanitized logging are required design capabilities;
+   table design and retention/shipping/alerting values remain open.
+10. **Resource limits:** turn limit, budget cap, timeouts, CPU/memory/disk/
+    output caps, concurrency, and quota values. Capabilities are required;
+    exact numbers are proposals/configurable policy, and teaching examples
+    such as 30 turns are illustrative rather than mandatory fixed values.
+11. **Future execution states, claiming, and recovery:** how eligible Ready
+    cards are picked up/claimed (mechanism), atomic single-winner claim and
+    lease/fencing design, duplicate request/webhook idempotency semantics,
+    concurrency caps, safe recovery from stale claims/failures, and container/
+    worktree lifecycle. Atomic claiming, idempotency, transactional run
+    records, and safe recovery are **required** design capabilities; the
+    concrete design is not defined or implemented in C1b/C1c-1.
 
 ## Verification and test-first evidence (C1a)
 
@@ -538,21 +738,31 @@ predicate inputs; and approved requests still refused by the disabled and
 enabled-but-unavailable C1a boundary with no process/database/credential side
 effect.
 
-## Recommended next small phase (C1c)
+## Recommended next small phase (C1c-1 reconciliation → C1d-1 proposal)
 
-**C1c — read-only approval/lifecycle persistence and audit proposal (still no
-execution):** first obtain instructor decisions on independent human
-approval, cancellation authority, persistence/schema, and request/approval
-ownership scope; then, if approved, add only the smallest audited storage and
-endpoint contract for the existing pure C1b model while keeping
-`AGENT_RUNNER_ENABLED` default-disabled and keeping every execution request
-refused by `AgentRunner.request_execution`. Shell, worktrees, Git writes,
-network, credentials, background workers, and real execution must remain a
-later separately approved phase.
+**C1c-0 decision review (historical, documentation only, no approvals
+granted):** `docs/adr/0003-agent-runner-policy-decision-review.md` recorded the
+original unresolved policy questions, evidence, conservative recommended
+defaults, hard blockers, and proposed minimal C1c scope. It was a draft for
+human/instructor review and did not enable execution.
 
-**C1c-0 decision review (documentation only, no approvals granted):** the
-unresolved policy questions referenced above, their evidence, conservative
-recommended defaults, hard blockers, and proposed minimal C1c scope are
-recorded in `docs/adr/0003-agent-runner-policy-decision-review.md`. That record
-is a draft for human/instructor review; it does not change the status of any
-unresolved decision or enable execution.
+**C1c-1 requirement alignment (this revision, documentation only):**
+`docs/adr/0003-agent-runner-policy-decision-review.md` and
+`docs/adr/0004-agent-runner-requirements-traceability.md` reconcile the policy
+decisions with the provided instructor requirement summaries (source
+verification pending). The C1b approval model stays implemented as an
+available pure contract but is **not** a mandatory separate per-run approval
+gate; scoped branch/commit/push/PR creation are eventual Runner requirements
+while autonomous merge is prohibited; atomic claiming, idempotency,
+transactional run records, and safe recovery are required design capabilities.
+No policy is marked instructor-approved and no code/execution is added.
+
+**Proposed next small test-first implementation phase — C1d-1 (not approved or
+implemented here):** after the minimum decisions in ADR 0003/0004 section 6
+are recorded, add failing-first tests and then the smallest additive,
+reviewed persistence and atomic single-winner claim contract for eligible
+`Ready` cards, with idempotent duplicate handling, transactional rollback,
+safe recovery semantics, sanitized audit events, and execution still disabled
+and refused by `AgentRunner.request_execution`. Worker/container execution,
+worktrees/Git, network, credentials, and the six-stage state-machine change
+remain separately approved later phases.
