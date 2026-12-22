@@ -549,3 +549,10 @@ endpoint contract for the existing pure C1b model while keeping
 refused by `AgentRunner.request_execution`. Shell, worktrees, Git writes,
 network, credentials, background workers, and real execution must remain a
 later separately approved phase.
+
+**C1c-0 decision review (documentation only, no approvals granted):** the
+unresolved policy questions referenced above, their evidence, conservative
+recommended defaults, hard blockers, and proposed minimal C1c scope are
+recorded in `docs/adr/0003-agent-runner-policy-decision-review.md`. That record
+is a draft for human/instructor review; it does not change the status of any
+unresolved decision or enable execution.
