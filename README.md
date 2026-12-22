@@ -98,6 +98,18 @@ the static frontend must be configured at the reverse proxy that terminates
 TLS and serves `frontend/`; the app does not send HSTS because it cannot know
 whether a request arrived over HTTPS.
 
+### Agent Runner (C1a — contract only, disabled by default)
+
+No Agent Runner execution, sandbox, worktree, Git lifecycle, network access,
+or credential provisioning is implemented. The C1a safety boundary
+(`app/agent_runner.py`) is disabled when `AGENT_RUNNER_ENABLED` is unset or
+blank; explicit `false`/`0`/`no`/`off` keeps it disabled, invalid values raise
+`AgentRunnerConfigurationError` (fail closed), and even `true` cannot execute
+anything because no executor exists. Any execution request is refused before
+side effects and audited as `agent_runner.execution.denied`. See
+[ADR 0002: Agent Runner contract](docs/adr/0002-agent-runner-contract.md) for
+the guardrails and unresolved product decisions.
+
 ## Authentication and onboarding
 
 The API uses server-side users with roles and opaque bearer tokens. Human
