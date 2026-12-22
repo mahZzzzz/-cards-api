@@ -27,10 +27,11 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 # Must match the single Alembic head. tests/test_data_migration.py pins this
 # constant to migrations/versions so a future revision cannot drift silently.
 # Batch A (0002_agent_role) widened users.role to accept 'agent'; Batch B
-# (0003_assignee_identity) added cards.assignee_id with a users FK. A
-# data-migration target must therefore be prepared with the reviewed offline
-# SQL through head so its schema matches the source spec.
-EXPECTED_ALEMBIC_REVISION = "0003_assignee_identity"
+# (0003_assignee_identity) added cards.assignee_id with a users FK; C1d-1b
+# (0004_agent_runs) added the additive Agent Run claim and sanitized audit
+# tables. A data-migration target must therefore be prepared with the reviewed
+# offline SQL through head so its schema matches the source spec.
+EXPECTED_ALEMBIC_REVISION = "0004_agent_runs"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
@@ -117,7 +118,8 @@ class TableSpec:
 
 
 # Insert order respects foreign keys: users before sessions and ai_usage,
-# cards before comments. counters and login_attempts have no dependencies.
+# cards before comments, cards/users before agent_runs, and agent_runs before
+# agent_run_events. counters and login_attempts have no dependencies.
 TABLES: tuple[TableSpec, ...] = (
     TableSpec(
         "users",
@@ -166,6 +168,44 @@ TABLES: tuple[TableSpec, ...] = (
         ),
         ("id",),
         (Reference("card_id", "cards", "id"),),
+    ),
+    TableSpec(
+        "agent_runs",
+        (
+            ColumnSpec("id", "bigint"),
+            ColumnSpec("card_id", "bigint"),
+            ColumnSpec("agent_id", "bigint"),
+            ColumnSpec("requested_by", "bigint"),
+            ColumnSpec("idempotency_key", "text"),
+            ColumnSpec("claim_state", "text"),
+            ColumnSpec("fencing_token", "bigint"),
+            ColumnSpec("lease_expires_at", "bigint"),
+            ColumnSpec("heartbeat_at", "bigint"),
+            ColumnSpec("created_at", "bigint"),
+            ColumnSpec("updated_at", "bigint"),
+        ),
+        ("id",),
+        (
+            Reference("card_id", "cards", "id"),
+            Reference("agent_id", "users", "id"),
+            Reference("requested_by", "users", "id"),
+        ),
+    ),
+    TableSpec(
+        "agent_run_events",
+        (
+            ColumnSpec("id", "bigint"),
+            ColumnSpec("run_id", "bigint", nullable=True),
+            ColumnSpec("card_id", "bigint"),
+            ColumnSpec("agent_id", "bigint"),
+            ColumnSpec("actor_id", "bigint", nullable=True),
+            ColumnSpec("event", "text"),
+            ColumnSpec("outcome", "text"),
+            ColumnSpec("reason", "text", nullable=True),
+            ColumnSpec("created_at", "bigint"),
+        ),
+        ("id",),
+        (Reference("run_id", "agent_runs", "id"),),
     ),
     TableSpec(
         "counters",

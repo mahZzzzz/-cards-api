@@ -318,6 +318,8 @@ def test_successful_migration_preserves_ids_content_counters_and_sequences(
         "sessions": 1,
         "cards": 2,
         "comments": 2,
+        "agent_runs": 0,
+        "agent_run_events": 0,
         "counters": 2,
         "login_attempts": 1,
         "ai_usage": 1,

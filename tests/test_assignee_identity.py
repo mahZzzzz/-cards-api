@@ -45,6 +45,7 @@ MIGRATIONS = ROOT / "migrations"
 
 AGENT_REVISION = "0002_agent_role"
 IDENTITY_REVISION = "0003_assignee_identity"
+HEAD_REVISION = "0004_agent_runs"
 
 UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
 CONFLICTING_ASSIGNEES_DETAIL = "Cannot set both 'assignee' and 'assignee_id'"
@@ -221,14 +222,14 @@ def test_alembic_downgrade_removes_column_keeps_legacy_rows(tmp_path):
     assert "assignee_id" in cards_columns(db_path)
 
 
-def test_recorded_head_revision_is_the_identity_revision():
+def test_recorded_head_revision_is_the_current_head():
     """The two drift-guard constants must track the new head."""
 
-    assert database.POSTGRES_BASELINE_REVISION == IDENTITY_REVISION
+    assert database.POSTGRES_BASELINE_REVISION == HEAD_REVISION
 
     from app.data_migration.spec import EXPECTED_ALEMBIC_REVISION
 
-    assert EXPECTED_ALEMBIC_REVISION == IDENTITY_REVISION
+    assert EXPECTED_ALEMBIC_REVISION == HEAD_REVISION
 
 
 def test_postgresql_offline_sql_adds_column_and_fk():
@@ -317,6 +318,32 @@ def _snapshot_source(tmp_path, cards_rows):
                 window_started_at INTEGER NOT NULL,
                 request_count INTEGER NOT NULL,
                 PRIMARY KEY (user_id, route)
+            );
+            CREATE TABLE agent_runs (
+                id INTEGER PRIMARY KEY,
+                card_id INTEGER NOT NULL REFERENCES cards(id),
+                agent_id INTEGER NOT NULL REFERENCES users(id),
+                requested_by INTEGER NOT NULL REFERENCES users(id),
+                idempotency_key TEXT NOT NULL UNIQUE,
+                claim_state TEXT NOT NULL DEFAULT 'claimed'
+                    CHECK (claim_state IN ('claimed', 'expired', 'released')),
+                fencing_token INTEGER NOT NULL,
+                lease_expires_at INTEGER NOT NULL,
+                heartbeat_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE agent_run_events (
+                id INTEGER PRIMARY KEY,
+                run_id INTEGER REFERENCES agent_runs(id),
+                card_id INTEGER NOT NULL,
+                agent_id INTEGER NOT NULL,
+                actor_id INTEGER,
+                event TEXT NOT NULL,
+                outcome TEXT NOT NULL
+                    CHECK (outcome IN ('success', 'failure')),
+                reason TEXT,
+                created_at INTEGER NOT NULL
             );
             INSERT INTO users (id, username, password_hash, role, created_at)
                 VALUES (1, 'owner', 'h', 'member', '2026-01-01');

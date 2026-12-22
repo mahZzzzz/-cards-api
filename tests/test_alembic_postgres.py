@@ -16,6 +16,8 @@ ALEMBIC_INI = ROOT / "alembic.ini"
 MIGRATIONS = ROOT / "migrations"
 
 APP_TABLES = (
+    "agent_run_events",
+    "agent_runs",
     "ai_usage",
     "cards",
     "comments",
@@ -64,6 +66,39 @@ def test_postgresql_offline_sql_generates_the_full_schema(url):
     assert "REFERENCES users (id)" in sql
     assert "UNIQUE (username)" in sql
     assert "PRIMARY KEY (user_id, route)" in sql
+
+
+def test_postgresql_offline_sql_adds_agent_run_tables_and_constraints():
+    sql = offline_sql("postgresql+psycopg://user@localhost/cards")
+
+    assert "CREATE TABLE agent_runs" in sql
+    assert "CREATE TABLE agent_run_events" in sql
+    assert "idempotency_key TEXT NOT NULL" in sql
+    assert "UNIQUE (idempotency_key)" in sql
+    assert (
+        "CHECK (claim_state IN ('claimed', 'expired', 'released'))"
+        in sql
+    )
+    for event_name in (
+        "agent_run.claim.accepted",
+        "agent_run.claim.replayed",
+        "agent_run.claim.conflict",
+        "agent_run.claim.rejected",
+        "agent_run.claim.recovered",
+    ):
+        assert event_name in sql
+    assert "CHECK (outcome IN ('success', 'failure'))" in sql
+    assert (
+        "CREATE UNIQUE INDEX ux_agent_runs_one_active_card "
+        "ON agent_runs (card_id) WHERE claim_state = 'claimed'"
+    ) in sql
+    assert "FOREIGN KEY(card_id) REFERENCES cards (id)" in sql
+    assert "FOREIGN KEY(agent_id) REFERENCES users (id)" in sql
+    assert "FOREIGN KEY(requested_by) REFERENCES users (id)" in sql
+    assert "FOREIGN KEY(run_id) REFERENCES agent_runs (id)" in sql
+    assert "fencing_token BIGINT NOT NULL" in sql
+    assert "lease_expires_at BIGINT NOT NULL" in sql
+    assert "heartbeat_at BIGINT NOT NULL" in sql
 
 
 def test_postgresql_offline_sql_has_no_sqlite_only_syntax():

@@ -14,6 +14,9 @@ DB_PATH = Path(__file__).resolve().parent / "cards.db"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
+AGENT_RUN_COUNTER = "next_agent_run_id"
+AGENT_RUN_EVENT_COUNTER = "next_agent_run_event_id"
+AGENT_RUN_FENCING_COUNTER = "agent_run_fencing_token"
 
 # Keep rate-limit storage bounded even under username/IP spraying.
 LOGIN_ATTEMPT_MAX_ROWS = 10_000
@@ -50,13 +53,16 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # a future migration cannot drift silently.
 # Batch A advanced the head to 0002_agent_role (users.role CHECK accepts
 # 'agent'); Batch B advanced it to 0003_assignee_identity (cards.assignee_id
-# FK to users.id). A PostgreSQL target must have the reviewed offline SQL
-# through head applied before this build will boot against it.
-POSTGRES_BASELINE_REVISION = "0003_assignee_identity"
+# FK to users.id); C1d-1b advances it to 0004_agent_runs (additive claim and
+# sanitized audit tables). A PostgreSQL target must have the reviewed offline
+# SQL through head applied before this build will boot against it.
+POSTGRES_BASELINE_REVISION = "0004_agent_runs"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
 POSTGRES_REQUIRED_TABLES = (
+    "agent_run_events",
+    "agent_runs",
     "ai_usage",
     "cards",
     "comments",
@@ -691,10 +697,73 @@ def initialize_database():
                 )
             """)
 
+            # C1d-1b: additive Agent Run claim persistence and sanitized audit
+            # rows. No prompt, command, output, credential, or secret columns
+            # exist. These tables are non-executable state only; no worker or
+            # runner reads them to start work.
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_runs (
+                    id INTEGER PRIMARY KEY,
+                    card_id INTEGER NOT NULL REFERENCES cards(id),
+                    agent_id INTEGER NOT NULL REFERENCES users(id),
+                    requested_by INTEGER NOT NULL REFERENCES users(id),
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    claim_state TEXT NOT NULL DEFAULT 'claimed'
+                        CHECK (claim_state IN ('claimed', 'expired', 'released')),
+                    fencing_token INTEGER NOT NULL,
+                    lease_expires_at INTEGER NOT NULL,
+                    heartbeat_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_run_events (
+                    id INTEGER PRIMARY KEY,
+                    run_id INTEGER REFERENCES agent_runs(id),
+                    card_id INTEGER NOT NULL,
+                    agent_id INTEGER NOT NULL,
+                    actor_id INTEGER,
+                    event TEXT NOT NULL
+                        CHECK (event IN ('agent_run.claim.accepted', 'agent_run.claim.replayed', 'agent_run.claim.conflict', 'agent_run.claim.rejected', 'agent_run.claim.recovered')),
+                    outcome TEXT NOT NULL
+                        CHECK (outcome IN ('success', 'failure')),
+                    reason TEXT,
+                    created_at INTEGER NOT NULL
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_runs_one_active_card
+                ON agent_runs(card_id)
+                WHERE claim_state = 'claimed'
+            """)
+
             # Existing databases created before the counters table must
             # continue IDs from their highest stored IDs.
             _seed_counter(connection, CARD_COUNTER, "cards")
             _seed_counter(connection, COMMENT_COUNTER, "comments")
+            _seed_counter(connection, AGENT_RUN_COUNTER, "agent_runs")
+            _seed_counter(
+                connection,
+                AGENT_RUN_EVENT_COUNTER,
+                "agent_run_events",
+            )
+            fencing_row = execute_sql(
+                connection,
+                "SELECT COALESCE(MAX(fencing_token), 0) FROM agent_runs",
+            ).fetchone()
+            fencing_maximum = (
+                int(fencing_row[0])
+                if fencing_row is not None and fencing_row[0] is not None
+                else 0
+            )
+            _bump_counter(
+                connection,
+                AGENT_RUN_FENCING_COUNTER,
+                fencing_maximum + 1,
+            )
     finally:
         connection.close()
 

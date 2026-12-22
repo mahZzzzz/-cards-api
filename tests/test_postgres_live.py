@@ -56,6 +56,8 @@ REQUIRED_DATABASE = "cards_api_test"
 # Tables created by the Alembic baseline; their presence proves the test
 # database has been prepared and that this suite is pointed at the right place.
 APP_TABLES = (
+    "agent_run_events",
+    "agent_runs",
     "ai_usage",
     "cards",
     "comments",

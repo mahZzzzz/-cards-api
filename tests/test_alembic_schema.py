@@ -23,6 +23,8 @@ ALEMBIC_INI = ROOT / "alembic.ini"
 MIGRATIONS = ROOT / "migrations"
 
 APP_TABLES = {
+    "agent_run_events",
+    "agent_runs",
     "ai_usage",
     "cards",
     "comments",
@@ -31,6 +33,8 @@ APP_TABLES = {
     "sessions",
     "users",
 }
+
+HEAD_REVISION = "0004_agent_runs"
 
 
 def sqlite_url(path: Path) -> str:
@@ -173,11 +177,11 @@ def test_upgrade_records_the_head_revision(tmp_path):
 
     command.upgrade(config, "head")
 
-    assert current_revision(db_path) == "0003_assignee_identity"
+    assert current_revision(db_path) == HEAD_REVISION
 
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0003_assignee_identity"]
-    assert script.get_current_head() == "0003_assignee_identity"
+    assert script.get_heads() == [HEAD_REVISION]
+    assert script.get_current_head() == HEAD_REVISION
 
 
 def test_downgrade_base_removes_application_tables(tmp_path):
@@ -202,7 +206,7 @@ def test_upgrade_downgrade_upgrade_round_trip(tmp_path):
     command.upgrade(config, "head")
 
     assert schema_signature(db_path) == first
-    assert current_revision(db_path) == "0003_assignee_identity"
+    assert current_revision(db_path) == HEAD_REVISION
 
 
 def test_stamp_adopts_an_existing_legacy_database(tmp_path, monkeypatch):
@@ -211,7 +215,7 @@ def test_stamp_adopts_an_existing_legacy_database(tmp_path, monkeypatch):
 
     command.stamp(alembic_config(legacy), "head")
 
-    assert current_revision(legacy) == "0003_assignee_identity"
+    assert current_revision(legacy) == HEAD_REVISION
     assert schema_signature(legacy) == before
 
 
@@ -313,3 +317,200 @@ def test_migrated_schema_enforces_foreign_keys(tmp_path):
             )
     finally:
         connection.close()
+
+
+def test_agent_runs_migration_matches_bootstrap_schema(tmp_path, monkeypatch):
+    """The 0004 additive tables keep SQLite bootstrap/Alembic parity."""
+
+    migrated = tmp_path / "agent-runs-migrated.db"
+    command.upgrade(alembic_config(migrated), "head")
+    legacy = legacy_database(tmp_path, monkeypatch)
+
+    assert schema_signature(migrated) == schema_signature(legacy)
+
+    assert [row[1] for row in table_info(migrated, "agent_runs")] == [
+        "id",
+        "card_id",
+        "agent_id",
+        "requested_by",
+        "idempotency_key",
+        "claim_state",
+        "fencing_token",
+        "lease_expires_at",
+        "heartbeat_at",
+        "created_at",
+        "updated_at",
+    ]
+    assert [row[1] for row in table_info(migrated, "agent_run_events")] == [
+        "id",
+        "run_id",
+        "card_id",
+        "agent_id",
+        "actor_id",
+        "event",
+        "outcome",
+        "reason",
+        "created_at",
+    ]
+    assert {
+        (row[0], row[1], row[2])
+        for row in foreign_keys(migrated, "agent_runs")
+    } == {
+        ("cards", "card_id", "id"),
+        ("users", "agent_id", "id"),
+        ("users", "requested_by", "id"),
+    }
+    assert {
+        (row[0], row[1], row[2])
+        for row in foreign_keys(migrated, "agent_run_events")
+    } == {("agent_runs", "run_id", "id")}
+    assert ("u", 1, 0, ("idempotency_key",)) in indexes(
+        migrated, "agent_runs"
+    )
+    assert ("c", 1, 1, ("card_id",)) in indexes(migrated, "agent_runs")
+
+    runs_sql = query_all(
+        migrated,
+        "SELECT sql FROM sqlite_master WHERE type = 'table'"
+        " AND name = 'agent_runs'",
+    )[0][0].casefold()
+    events_sql = query_all(
+        migrated,
+        "SELECT sql FROM sqlite_master WHERE type = 'table'"
+        " AND name = 'agent_run_events'",
+    )[0][0].casefold()
+    assert "claim_state in ('claimed', 'expired', 'released')" in runs_sql
+    for event_name in (
+        "agent_run.claim.accepted",
+        "agent_run.claim.replayed",
+        "agent_run.claim.conflict",
+        "agent_run.claim.rejected",
+        "agent_run.claim.recovered",
+    ):
+        assert event_name in events_sql
+    assert "outcome in ('success', 'failure')" in events_sql
+
+
+def test_agent_runs_migration_enforces_unique_keys_and_single_active_claim(
+    tmp_path,
+):
+    db_path = tmp_path / "agent-runs-constraints.db"
+    command.upgrade(alembic_config(db_path), "head")
+
+    connection = sqlite3.connect(db_path)
+
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        with connection:
+            connection.execute(
+                "INSERT INTO users (id, username, password_hash, role,"
+                " created_at) VALUES (1, 'runner', 'hash', 'agent',"
+                " '2026-01-01')"
+            )
+            connection.execute(
+                "INSERT INTO cards (id, title, description, status)"
+                " VALUES (1, 'Ready', '', 'ready')"
+            )
+            connection.execute(
+                "INSERT INTO agent_runs (id, card_id, agent_id,"
+                " requested_by, idempotency_key, claim_state, fencing_token,"
+                " lease_expires_at, heartbeat_at, created_at, updated_at)"
+                " VALUES (1, 1, 1, 1, 'key-1', 'claimed', 1, 100, 10,"
+                " 10, 10)"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            with connection:
+                connection.execute(
+                    "INSERT INTO agent_runs (id, card_id, agent_id,"
+                    " requested_by, idempotency_key, claim_state,"
+                    " fencing_token, lease_expires_at, heartbeat_at,"
+                    " created_at, updated_at)"
+                    " VALUES (2, 1, 1, 1, 'key-2', 'claimed', 2, 200, 20,"
+                    " 20, 20)"
+                )
+
+        with connection:
+            connection.execute(
+                "INSERT INTO agent_runs (id, card_id, agent_id,"
+                " requested_by, idempotency_key, claim_state, fencing_token,"
+                " lease_expires_at, heartbeat_at, created_at, updated_at)"
+                " VALUES (2, 1, 1, 1, 'key-2', 'expired', 2, 200, 20,"
+                " 20, 20)"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            with connection:
+                connection.execute(
+                    "INSERT INTO agent_runs (id, card_id, agent_id,"
+                    " requested_by, idempotency_key, claim_state,"
+                    " fencing_token, lease_expires_at, heartbeat_at,"
+                    " created_at, updated_at)"
+                    " VALUES (3, 1, 1, 1, 'key-1', 'released', 3, 300, 30,"
+                    " 30, 30)"
+                )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            with connection:
+                connection.execute(
+                    "INSERT INTO agent_runs (id, card_id, agent_id,"
+                    " requested_by, idempotency_key, claim_state,"
+                    " fencing_token, lease_expires_at, heartbeat_at,"
+                    " created_at, updated_at)"
+                    " VALUES (4, 1, 1, 1, 'key-4', 'running', 4, 400, 40,"
+                    " 40, 40)"
+                )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            with connection:
+                connection.execute(
+                    "INSERT INTO agent_run_events (id, run_id, card_id,"
+                    " agent_id, actor_id, event, outcome, reason, created_at)"
+                    " VALUES (1, 1, 1, 1, 1, 'agent_run.claim.accepted',"
+                    " 'started', NULL, 10)"
+                )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            with connection:
+                connection.execute(
+                    "INSERT INTO agent_run_events (id, run_id, card_id,"
+                    " agent_id, actor_id, event, outcome, reason, created_at)"
+                    " VALUES (1, 1, 1, 1, 1, 'agent_run.claim.unknown',"
+                    " 'success', NULL, 10)"
+                )
+    finally:
+        connection.close()
+
+
+def test_agent_runs_downgrade_is_additive_and_reversible(tmp_path):
+    db_path = tmp_path / "agent-runs-downgrade.db"
+    config = alembic_config(db_path)
+    command.upgrade(config, "head")
+
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        with connection:
+            connection.execute(
+                "INSERT INTO users (id, username, password_hash, role,"
+                " created_at) VALUES (1, 'owner', 'hash', 'member',"
+                " '2026-01-01')"
+            )
+            connection.execute(
+                "INSERT INTO cards (id, title, description, status)"
+                " VALUES (1, 'Kept', '', 'ready')"
+            )
+    finally:
+        connection.close()
+
+    command.downgrade(config, "0003_assignee_identity")
+
+    assert "agent_runs" not in app_tables(db_path)
+    assert "agent_run_events" not in app_tables(db_path)
+    assert query_all(db_path, "SELECT title FROM cards") == [("Kept",)]
+    assert query_all(db_path, "SELECT username FROM users") == [("owner",)]
+
+    command.upgrade(config, "head")
+    assert app_tables(db_path) == sorted(APP_TABLES)
+    assert query_all(db_path, "SELECT title FROM cards") == [("Kept",)]
+    assert current_revision(db_path) == HEAD_REVISION
