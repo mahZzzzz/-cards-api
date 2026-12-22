@@ -161,7 +161,12 @@ function addSelected() {
         Use OCR for Persian or scanned PDFs
       </label>
 
-      <button id="prd-generate-btn" type="submit" :disabled="isBusy">
+      <button
+        id="prd-generate-btn"
+        type="submit"
+        class="modal-close-button"
+        :disabled="isBusy"
+      >
         {{ isUploading ? 'Generating...' : 'Generate Draft Cards' }}
       </button>
     </form>
@@ -267,6 +272,7 @@ function addSelected() {
         <button
           id="prd-select-all-btn"
           type="button"
+          class="modal-close-button"
           :disabled="isSaving"
           @click="toggleAll"
         >
@@ -276,6 +282,7 @@ function addSelected() {
         <button
           id="prd-add-selected-btn"
           type="button"
+          class="modal-close-button"
           :disabled="isSaving || needsAmbiguityAcknowledgement"
           @click="addSelected"
         >

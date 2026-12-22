@@ -50,6 +50,14 @@ const needsAmbiguityAcknowledgement = computed(
   () => props.mutationAmbiguous && !props.ambiguityAcknowledged,
 )
 
+// Disabling the focused submit control drops focus to <body>. Keep focus
+// inside the open dialog while saving so the focus trap remains active.
+watch(isSaving, (saving, wasSaving) => {
+  if (saving && !wasSaving) {
+    void nextTick(() => dialogRef.value?.focus())
+  }
+})
+
 function focusField(field: CardCreateField) {
   const target =
     field === 'title' ? titleInputRef.value : descriptionInputRef.value
@@ -98,9 +106,18 @@ function requestClose() {
 }
 
 function onBackdropClick(event: MouseEvent) {
-  if (isBackdropClick(event.target, event.currentTarget)) {
-    requestClose()
+  if (!isBackdropClick(event.target, event.currentTarget)) {
+    return
   }
+
+  if (isSaving.value) {
+    // Clicking the non-focusable backdrop blurs the dialog even when the close
+    // request is refused; restore focus so the modal trap stays active.
+    dialogRef.value?.focus()
+    return
+  }
+
+  requestClose()
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {

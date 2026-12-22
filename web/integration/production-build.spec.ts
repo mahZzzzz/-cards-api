@@ -381,6 +381,88 @@ test('production build browser flow: strict CSP, login, board, My Cards and sess
   }
 })
 
+test('production build browser flow: mobile RTL, keyboard focus and dialog behavior under strict CSP', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await signIn(page, USERS.member)
+
+  const documentWidth = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }))
+  expect(documentWidth.scrollWidth).toBeLessThanOrEqual(
+    documentWidth.innerWidth,
+  )
+
+  const persianTitle = page.locator('[data-card-id="1"] h3')
+  await expect(persianTitle).toHaveText(SEEDED_CARDS[0].title as string)
+  await expect(persianTitle).toHaveAttribute('dir', 'auto')
+  expect(
+    await persianTitle.evaluate(
+      (element) => getComputedStyle(element).direction,
+    ),
+  ).toBe('rtl')
+
+  const generateHeight = await page
+    .locator('#prd-generate-btn')
+    .evaluate((element) => element.getBoundingClientRect().height)
+  expect(generateHeight).toBeGreaterThanOrEqual(22)
+
+  // Keyboard focus reaches My Cards with the custom outline and toggles it.
+  await page.locator('.board-create-button').focus()
+  await page.keyboard.press('Shift+Tab')
+  const myCards = page.getByLabel('My Cards')
+  await expect(myCards).toBeFocused()
+  expect(
+    await myCards.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        style: style.outlineStyle,
+        width: style.outlineWidth,
+        color: style.outlineColor,
+      }
+    }),
+  ).toEqual({
+    style: 'solid',
+    width: '2px',
+    color: 'rgb(79, 70, 229)',
+  })
+  await page.keyboard.press('Space')
+  await expect(myCards).toBeChecked()
+  await expect(page.locator('[data-card-id="3"]')).toBeVisible()
+  await expect(page.locator('[data-card-id="1"]')).toHaveCount(0)
+  await page.keyboard.press('Space')
+  await expect(myCards).not.toBeChecked()
+  await expect(page.locator('[data-card-id="1"]')).toBeVisible()
+
+  // Enter opens the real card dialog, Escape closes and restores focus.
+  const card = page.locator('[data-card-id="1"]')
+  await card.focus()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Card Details' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
+  const dialogBounds = await dialog.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    }
+  })
+  expect(dialogBounds.left).toBeGreaterThanOrEqual(0)
+  expect(dialogBounds.right).toBeLessThanOrEqual(dialogBounds.viewportWidth)
+  expect(dialogBounds.top).toBeGreaterThanOrEqual(0)
+  expect(dialogBounds.bottom).toBeLessThanOrEqual(dialogBounds.viewportHeight)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(card).toBeFocused()
+})
+
 test('production build browser flow: safe card mutation and logout revocation under strict CSP', async ({
   page,
   request,

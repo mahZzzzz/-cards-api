@@ -8,6 +8,17 @@ It is intentionally not part of `npm test`, `npm run build`, `npm run dev` or CI
 Nothing starts it automatically; an operator runs one command and stops it when
 finished.
 
+> **Automated coverage update (B2.6c-5b-2):** Most checklist items below now
+> have automated browser regression coverage (66 mock-browser tests including
+> `web/e2e/acceptance-audit.spec.ts`, 7 isolated real-FastAPI smoke tests and
+> 5 production-build proxy smoke tests). Use the coverage matrix in
+> `web/e2e/FINDINGS.md` section 7 to see what is already automated; this manual
+> pass remains required for human judgement on the deployed staging build
+> (cross-browser keyboard/focus review, real screen-reader pass, visual/contrast
+> review, actual browser zoom/text scaling, native mobile controls/confirm
+> dialogs and staging integration with approved PRD/Assistant fixtures).
+> Automated tests do not close P0-5 or replace a WCAG audit.
+
 ## Safety guarantees
 
 The launcher reuses the B2.6c-3a/3b disposable isolation model
@@ -106,8 +117,12 @@ delete the printed `cards-manual-ui-*` directory. Never delete the repository
 
 Automated suites already cover the happy paths; this pass is for the human
 judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
+Each section below notes the B2.6c-5b-2 automated coverage and what still
+requires manual inspection.
 
 ### Functional smoke (desktop)
+
+*Automated:* login/logout/reload, board/card lifecycle, My Cards, comments, assignment, role permissions (including the isolated real-API agent browser flow), health indicator and core error contracts. *Manual focus:* full journey with approved PRD/Assistant fixtures and real staging services (not available in this local environment).
 
 - [ ] Login as `smoke-member`; the header shows the identity and
       `● API Online`; the five Board columns load with synthetic cards.
@@ -122,6 +137,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 
 ### Desktop layout (1280px and wider)
 
+*Automated:* 1280px column width/alignment, header bounds, dialog centering, no document overflow and long-text wrapping. *Manual focus:* visual parity, fonts, theme, browser chrome and actual zoom/device scale.
+
 - [ ] Columns are evenly sized, board scrolling is horizontal only when needed,
       and the header/controls stay aligned.
 - [ ] Long card titles, descriptions and comments wrap instead of widening the
@@ -129,6 +146,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 - [ ] Dialogs are centered, scroll internally when tall, and never clip actions.
 
 ### Responsive layout (tablet 768px, mobile 375px and 320px)
+
+*Automated:* 768/375/320px no-overflow and bounds checks for login, header, PRD, Assistant, Create Card and Card Details; touch-target dimensions; action wrapping; PRD file bounds; tall-dialog internal scroll at 375x420; production-build 375px mobile flow. *Manual focus:* native file input/confirm appearance, real mobile device/touch testing and visual review under actual browser zoom.
 
 - [ ] DevTools device emulation at 768px, 375px and 320px: login, board,
       Create Card, Card Details, PRD Preview and Assistant remain usable.
@@ -141,6 +160,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 
 ### Keyboard navigation and focus
 
+*Automated:* authenticated Tab/Shift+Tab order (header/PRD/Assistant/My Cards/board controls), custom focus outline checks, keyboard My Cards toggle, Space-open card + Escape focus restore, keyboard logout/reload and mobile focus flow in the production build. *Manual focus:* cross-browser keyboard pass (Chrome/Edge/Firefox/Safari) and control-by-control visual focus review on staging.
+
 - [ ] Tab/Shift+Tab reaches every control in a logical order on login, header,
       board, dialogs and assistant; no keyboard trap.
 - [ ] Every focused control shows the custom visible focus outline.
@@ -150,6 +171,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 
 ### Dialogs and Escape/backdrop
 
+*Automated:* Create Card focus trap/cancel/backdrop and in-flight focus retention with blocked Escape/backdrop; comment-saving busy focus/dismissal and error focus; admin delete confirm cancel and in-flight focus; existing edit/delete/Assistant/PRD focus regressions. *Manual focus:* native `confirm()` keyboard/screen-reader behavior and staging modal visual check.
+
 - [ ] Escape and backdrop click close idle dialogs; native confirmation dialogs
       are keyboard-operable.
 - [ ] During an in-flight save/comment/delete, the dialog keeps focus and
@@ -158,6 +181,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 
 ### Persian/RTL and mixed content
 
+*Automated:* Persian/mixed-direction/ZWNJ/em-dash content in card titles/descriptions, comments, assignee rows and errors; computed RTL/LTR direction and logical text preservation; 375px long-comment wrapping; production-build RTL check. *Manual focus:* human bidi/typography review and screen-reader Persian reading/pronunciation.
+
 - [ ] Persian card titles, descriptions, comments, assignee text and status
       messages render right-to-left with correct bidi order.
 - [ ] Mixed Persian/Latin/number/URL text keeps logical order and direction.
@@ -165,6 +190,8 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 - [ ] ZWNJ (`نیم‌فاصله`) and em-dash copy render correctly.
 
 ### Screen reader spot check (optional but recommended)
+
+*Automated:* presence and values of landmarks/headings/region names/form labels/error associations/dialog `aria-modal`/`aria-labelledby`/`role=status/alert/log/note` and PRD draft checkbox names. *Manual focus:* real assistive-technology pass (NVDA, JAWS, VoiceOver, TalkBack) confirming announcement order, no duplicate noise and correct Persian direction.
 
 - [ ] Landmarks/headings/labels are announced; dialogs expose names and
       descriptions; PRD draft checkboxes include their draft titles.
@@ -175,9 +202,16 @@ judgement items in `e2e/FINDINGS.md` section 6. Use a disposable session only.
 
 - PRD Preview and Board Assistant need real PDF/OCR or LLM services and are not
   exercised here; only their loading/validation surfaces can be inspected.
+  Automated tests use disposable mock responses for those surfaces; no real
+  LLM/PDF/OCR service is called.
 - This is a Vite dev server over plain loopback HTTP. It does not validate
   nginx/TLS/CSP production serving, PostgreSQL, or cross-browser parity. The
-  deployed-staging checklist in `e2e/FINDINGS.md` section 6 still applies.
+  deployed-staging checklist in `e2e/FINDINGS.md` section 6 and the automated
+  coverage/remaining-manual matrix in section 7 still apply.
+- Browser regression runs use one local Chrome channel and viewport-equivalent
+  zoom; they do not replace an actual browser zoom, cross-browser or
+  screen-reader/visual pass. P0-5 remains open until that deployed-staging pass
+  is recorded.
 - The dev server logs one `404` console message for `/favicon.ico` because the
   workspace has no favicon asset. This is pre-existing dev-server behavior, not
   a backend or launcher failure; ignore it during manual checks.

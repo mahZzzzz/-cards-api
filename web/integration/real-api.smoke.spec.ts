@@ -362,6 +362,43 @@ test('deletion permissions: member controls are hidden and admin delete confirms
   expect(await stillThere.json()).toEqual({ detail: 'Card not found' })
 })
 
+test('agent role hides forbidden moves in the browser and completes an allowed real transition', async ({
+  page,
+  request,
+}) => {
+  await signIn(page, USERS.agent)
+  const session = await storedSession(page)
+  const token = session?.token as string
+  expect(token).toBeTruthy()
+
+  // spec -> ready and review -> done are denied for agents and not offered.
+  let dialog = await openCardDetails(page, 1)
+  await expect(dialog.getByRole('button', { name: 'Next Stage' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Edit' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  dialog = await openCardDetails(page, 4)
+  await expect(dialog.getByRole('button', { name: 'Next Stage' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  // ready -> in_progress remains available and persists through real FastAPI.
+  dialog = await openCardDetails(page, 2)
+  await expect(dialog.getByRole('button', { name: 'Next Stage' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Next Stage' }).click()
+  await expect(
+    dialog.locator('.card-detail-row').filter({ hasText: 'Status' }),
+  ).toContainText('in progress')
+  const cardResponse = await request.get('/cards/2', {
+    headers: authHeaders(token),
+  })
+  expect(cardResponse.status()).toBe(200)
+  expect(await cardResponse.json()).toMatchObject({
+    id: 2,
+    status: 'in_progress',
+  })
+})
+
 test('safe API error contracts (401/403/404/409/422) hold on real FastAPI', async ({
   request,
 }) => {

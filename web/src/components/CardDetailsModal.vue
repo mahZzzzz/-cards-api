@@ -378,9 +378,18 @@ function requestClose() {
 }
 
 function onBackdropClick(event: MouseEvent) {
-  if (isBackdropClick(event.target, event.currentTarget)) {
-    requestClose()
+  if (!isBackdropClick(event.target, event.currentTarget)) {
+    return
   }
+
+  if (isBusy.value) {
+    // Clicking the non-focusable backdrop blurs the dialog even when the close
+    // request is refused; restore focus so the modal trap stays active.
+    dialogRef.value?.focus()
+    return
+  }
+
+  requestClose()
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {

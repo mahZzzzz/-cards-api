@@ -94,7 +94,25 @@ test('a lost response after a comment warns and blocks retry until acknowledged'
     ),
   ).toHaveLength(1)
 
-  await dialog.locator('#comment-ambiguous-ack').check()
+  const acknowledgement = dialog.locator('#comment-ambiguous-ack')
+  await dialog.locator('#comment-text').focus()
+  await page.keyboard.press('Tab')
+  await expect(acknowledgement).toBeFocused()
+  expect(
+    await acknowledgement.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        style: style.outlineStyle,
+        width: style.outlineWidth,
+        color: style.outlineColor,
+      }
+    }),
+  ).toEqual({
+    style: 'solid',
+    width: '2px',
+    color: 'rgb(79, 70, 229)',
+  })
+  await acknowledgement.check()
   await expect(addButton).toBeEnabled()
   await addButton.click()
   await expect(dialog.locator('.comment-item')).toHaveCount(3)

@@ -283,3 +283,75 @@ real FastAPI and isolated staging data, plus approved PRD/Assistant fixtures):
 - [ ] **Responsive/zoom pass:** Inspect desktop (1280px+), tablet (768px) and mobile (375px/320px) layouts; test browser zoom/text scaling (200% and 400% reflow where applicable) and long content. Verify Card Details action wrapping, PRD file input bounds, Board column scrolling, modal height/scroll behavior and no clipped controls or content.
 - [ ] **Visual/contrast pass:** Check color contrast of focus outlines, error/success/health colors, disabled controls and muted text in the deployed theme; check touch target sizes and native file-input/confirm appearance on mobile.
 - [ ] **Staging integration:** Re-run the full journey with real auth/session/expiry, roles, network latency/failure states, and approved PRD/Assistant fixtures; verify no console/CSP/network errors and no unintended API origin requests.
+
+## 7. B2.6c-5b-2 automated Vue browser acceptance audit
+
+Audit date: 2026-12-22, branch `feature/vue3-typescript-frontend`, baseline HEAD
+`5fafb04` (working-tree changes only; no commit, push or branch operation). This
+pass automated the reliably verifiable parts of the section 6 / `web/MANUAL_TESTING.md`
+checklist and did not repeat existing happy-path coverage.
+
+Added `web/e2e/acceptance-audit.spec.ts` with 16 focused mock-browser tests
+(11 test blocks, including viewport/zoom loops): keyboard logout/reload,
+authenticated Tab/Shift+Tab order and custom focus outlines, Create Card dialog
+focus trap/cancel/backdrop/in-flight focus, comment-saving focus and blocked
+dismissal with error alert focus, admin delete confirmation cancel and in-flight
+delete focus, Create/PRD/Assistant error focus and ARIA attributes,
+Persian/mixed-direction/ZWNJ/em-dash content, 375px long unbroken comments,
+1280px desktop column alignment/dialog centering, responsive 768/375/320px
+layouts and touch-target bounds, tall-dialog internal scrolling at 375x420,
+200%/400% viewport-equivalent zoom/reflow at 640x400 and 320x200, and
+landmark/heading/label/live-region attributes. Also added one isolated
+real-FastAPI browser test for the agent role (`web/integration/real-api.smoke.spec.ts`,
+7 tests total) and one production-build 375px mobile RTL/keyboard/dialog/CSP
+browser test (`web/integration/production-build.spec.ts`, 5 tests total), plus
+an outline assertion on the ambiguous-comment acknowledgement checkbox already
+exercised by `web/e2e/resilience.spec.ts`.
+
+Scope/safety: only Vue components/styles, Vue browser/integration tests and
+`web/` documentation were changed. No backend, database, migration, generated
+schema, `.env`, legacy `frontend/`, production hosting/CI file, real `cards.db`,
+PostgreSQL, real credentials, external LLM/PDF/OCR service or ports
+`5194`/`5195` were used. Mock-browser runs used the disposable mock API and
+isolated Vite server; integration runs used disposable temporary SQLite
+databases/directories removed on teardown.
+
+### 7.1 Coverage matrix (manual checklist to automated coverage)
+
+| Manual checklist area | Automated coverage (existing + B2.6c-5b-2) | Remaining manual-only (P0-5) |
+| --- | --- | --- |
+| Functional smoke: login/board/health; create/edit/Next Stage/assign/comment/delete; My Cards; agent forbidden moves; logout/reload | Existing `auth.spec.ts`, `board.spec.ts`, `features.spec.ts`, `health.spec.ts`; new keyboard logout + reload test; new isolated real-FastAPI agent browser test (forbidden `spec -> ready` / `review -> done` controls hidden, allowed `ready -> in_progress` persisted); production-build browser flows. | Full deployed-staging end-to-end run with real auth/session/expiry, network latency/failures and approved PRD/Assistant fixtures; no real LLM/PDF/OCR services were used locally. |
+| Desktop layout (1280px+): column sizing/alignment, no document overflow, centered dialogs, internal scroll | Existing board/layout assertions; new 1280x800 column width/alignment and Create/Card Details dialog centering test; existing 320px wrapping tests. | Human visual parity/alignment review at staging, including actual fonts, theme, images and browser chrome. |
+| Responsive layout (768px/375px/320px): login/board/Create/Card Details/PRD/Assistant usable; action wrapping; PRD file bounds; touch targets; no overflow | Existing `accessibility.spec.ts` 320px checks; new tests at 768/375/320px for no document overflow, control bounds/touch-target dimensions (including PRD and Assistant action buttons), Create/Card Details bounds and action reachability, PRD/Assistant proposal bounds; tall-dialog internal scrolling at 375x420; new production-build 375px mobile flow. | Real mobile devices/emulation edge cases; native file-input and `confirm()` appearance/usability; touch/gesture pass and visual inspection at 200%/400% actual browser zoom. |
+| Keyboard navigation and focus: Tab/Shift+Tab order, custom outlines, keyboard My Cards/card open, focus restore | Existing `accessibility.spec.ts`, `auth.spec.ts`, `board.spec.ts`; new authenticated Tab/Shift+Tab sequence and computed custom outline checks, keyboard My Cards toggle and Space-open/Escape-return; new ambiguous-comment checkbox outline assertion; production-build mobile keyboard focus flow. | Cross-browser keyboard-only pass (Chrome, Edge, Firefox, Safari) and complete control-by-control visual focus review on deployed staging. |
+| Dialogs and Escape/backdrop: traps, idle close/cancel/backdrop, in-flight focus retention and blocked dismissal, native confirm | New Create Card trap/cancel/backdrop/in-flight focus test, comment-saving busy Escape/backdrop + error alert focus test, admin delete cancel and in-flight delete test; existing `accessibility.spec.ts` edit/busy/delete-success/Assistant/PRD focus tests. | Native browser confirmation dialog keyboard/screen-reader behavior and actual staging modal/appearance check; busy-state visual check. |
+| Error/status announcements: focus, `role=alert/status`, `aria-describedby`/`aria-invalid`, no secret leakage | New Create validation/server errors, PRD preview failure and Assistant failure focus + ARIA/direction/sanitization test; existing expired-session alert focus, Assistant/PRD status and ambiguity tests. | Real screen-reader announcement pass (NVDA, JAWS, VoiceOver, TalkBack) without duplicate noise. |
+| Persian/RTL and mixed content: Persian, ZWNJ, em dash, Latin/numbers/URLs, comments/assignee/errors | Existing board/PRD Persian tests; new Persian/mixed-direction/ZWNJ/em-dash card/comment/assignee/error direction and logical-text test; new production-build 375px RTL direction check. | Human bidi/typography review and screen-reader reading/pronunciation of Persian content on deployed staging. |
+| Long text wrapping | Existing 320px unbroken Board/PRD/status wrapping regressions; new 375px 900-character unbroken comment inside Card Details without dialog/document overflow. | Visual review of unusually long mixed content and actual browser text scaling at staging. |
+| Zoom/reflow (200%/400%) | New viewport-equivalent 200% (640x400) and 400% reflow (320x200) tests verifying no horizontal overflow, visible controls, in-viewport internally scrolling Card Details dialog and reachable Close action. | Actual browser zoom/text-scaling pass in Chrome/Edge/Firefox/Safari on deployed staging (viewport-equivalent tests are not literal browser zoom). |
+| Landmarks/headings/labels/live regions | Existing accessibility/PRD/Assistant tests; new landmarks, heading levels, form labels/error associations, region names, `role=status/alert/log/note`, dialog `aria-modal`/`aria-labelledby` and card role/aria attributes test. | Full real screen-reader pass and semantic review with assistive technology. |
+| Visual/contrast and touch targets | New minimum width/height (>=24x22px) assertions for header/board/PRD/Assistant buttons and existing 320/375px bounds; custom focus outline computed-color checks. | Contrast-ratio/color audit of focus outlines, error/success/health colors, disabled/muted text, and visual parity review against the legacy theme. |
+| Deployed staging integration | Local isolated real-FastAPI/SQLite and production-build disposable-proxy smoke coverage only (7 + 5 tests). | Deployed staging with real nginx/TLS/domain/CSP/static headers, real PostgreSQL/isolated staging data, approved PRD/Assistant fixtures, network/console/CSP checks, rollback drill (P1) and residual-risk sign-off. |
+
+### 7.2 Confirmed defects fixed in scope
+
+| Area | Confirmed reproducible defect | Fix | Regression coverage |
+| --- | --- | --- | --- |
+| Create Card in-flight focus | During a held `POST /cards` the focused submit button was disabled and focus fell to `<body>`; the open dialog was no longer focused (including after Escape/backdrop while busy). | `CardCreateModal.vue` watches `isSaving` and moves focus to the dialog on the next tick; busy backdrop clicks keep/restore dialog focus instead of dropping it. | `e2e/acceptance-audit.spec.ts` Create Card focus test (held POST, Escape/backdrop blocked, focus retained, post-create focus restore). |
+| Card Details busy backdrop focus | Clicking the non-focusable backdrop during a held comment/delete/mutation blurred the open dialog to `<body>` even though dismissal was refused. | `CardDetailsModal.vue` `onBackdropClick` ignores backdrop clicks while busy and refocuses the dialog. | `e2e/acceptance-audit.spec.ts` comment-saving and admin-delete held-request tests. |
+| Missing custom focus outline | The My Cards checkbox (and the ambiguous-comment acknowledgement checkbox in the comment form) received the browser-default outline instead of the app's 2px `#4f46e5` `:focus-visible` rule. | Added `.my-cards-toggle input:focus-visible` and `.comment-form input:focus-visible` to the shared custom outline rule in `style.css`. | `e2e/acceptance-audit.spec.ts` authenticated tab-order/outline test; `e2e/resilience.spec.ts` ambiguous-comment acknowledgement outline assertion. |
+| Undersized/unstyled PRD action buttons | `#prd-generate-btn` rendered about 21px high (below the shared button/touch-target sizing), and the PRD select/add actions lacked the standard button styling. | `PrdUploadPanel.vue` now applies the existing `modal-close-button` sizing class to `#prd-generate-btn`, `#prd-select-all-btn` and `#prd-add-selected-btn`. | `e2e/acceptance-audit.spec.ts` responsive 768/375/320px touch-target assertions for PRD (and Assistant) actions; production-build mobile `#prd-generate-btn` height check. |
+
+### 7.3 Validation and remaining manual-only gate
+
+B2.6c-5b-2 working-tree validation passed: 180 Vue unit/config/deploy tests,
+66 mock-browser tests, 7 isolated real-FastAPI smoke tests, 5 production-build
+proxy smoke tests, 63 legacy Node tests, typecheck, production build and
+`git diff --check`.
+
+P0-5 remains **open** and overall cutover remains **NO-GO**. The remaining
+manual-only items are the deployed-staging cross-browser keyboard/focus and
+screen-reader pass, visual/contrast review, actual browser zoom/text scaling,
+native mobile control/confirmation checks, and staging integration with real
+nginx/TLS/PostgreSQL and approved PRD/Assistant fixtures listed in section 6 and
+section 7.1. Automated tests do not constitute a complete WCAG audit.
