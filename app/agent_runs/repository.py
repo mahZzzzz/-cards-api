@@ -45,6 +45,48 @@ def select_card_for_update(connection, card_id: int):
     return dict(row) if row is not None else None
 
 
+def select_card_for_worker_update(connection, card_id: int):
+    """Read card eligibility fields, taking a PostgreSQL row lock."""
+
+    sql = "SELECT id, status, assignee_id FROM cards WHERE id = ?"
+
+    if backend_for(connection) != database.SQLITE_BACKEND:
+        sql += " FOR UPDATE"
+
+    row = execute_sql(connection, sql, (card_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def select_ready_candidates(connection, limit: int):
+    """Return bounded Ready cards assigned to existing agent-role users.
+
+    Read-only: eligibility is filtered and bounded in SQL, ordered by card ID,
+    and active (including lease-expired) claims are excluded.
+    """
+
+    rows = execute_sql(
+        connection,
+        """
+        SELECT c.id AS card_id, c.assignee_id AS agent_id
+        FROM cards AS c
+        JOIN users AS u ON u.id = c.assignee_id
+        WHERE c.status = 'ready'
+          AND c.assignee_id IS NOT NULL
+          AND u.role = 'agent'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM agent_runs AS r
+              WHERE r.card_id = c.id
+                AND r.claim_state = 'claimed'
+          )
+        ORDER BY c.id ASC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def select_user(connection, user_id: int):
     """Read the minimal user fields needed to validate an agent identity."""
 
