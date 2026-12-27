@@ -45,7 +45,7 @@ MIGRATIONS = ROOT / "migrations"
 
 AGENT_REVISION = "0002_agent_role"
 IDENTITY_REVISION = "0003_assignee_identity"
-HEAD_REVISION = "0004_agent_runs"
+HEAD_REVISION = "0005_agent_lifecycle_persistence"
 
 UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
 CONFLICTING_ASSIGNEES_DETAIL = "Cannot set both 'assignee' and 'assignee_id'"
@@ -344,6 +344,37 @@ def _snapshot_source(tmp_path, cards_rows):
                     CHECK (outcome IN ('success', 'failure')),
                 reason TEXT,
                 created_at INTEGER NOT NULL
+            );
+            CREATE TABLE agent_run_lifecycle (
+                run_id INTEGER NOT NULL PRIMARY KEY,
+                card_id INTEGER NOT NULL REFERENCES cards(id),
+                agent_id INTEGER NOT NULL REFERENCES users(id),
+                worker_id TEXT NOT NULL,
+                fencing_token INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                transition_seq INTEGER NOT NULL DEFAULT 0,
+                last_transition_id TEXT,
+                last_reason TEXT,
+                requires_reconciliation INTEGER NOT NULL DEFAULT 0,
+                recovery_required_at INTEGER,
+                recovered_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE agent_run_lifecycle_transitions (
+                run_id INTEGER NOT NULL REFERENCES agent_run_lifecycle(run_id),
+                transition_seq INTEGER NOT NULL,
+                transition_id TEXT,
+                from_state TEXT,
+                to_state TEXT NOT NULL,
+                reason TEXT,
+                event TEXT NOT NULL,
+                actor_kind TEXT NOT NULL,
+                actor_id INTEGER REFERENCES users(id),
+                worker_id TEXT,
+                requires_reconciliation INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (run_id, transition_seq)
             );
             INSERT INTO users (id, username, password_hash, role, created_at)
                 VALUES (1, 'owner', 'h', 'member', '2026-01-01');

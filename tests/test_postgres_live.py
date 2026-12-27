@@ -57,6 +57,8 @@ REQUIRED_DATABASE = "cards_api_test"
 # database has been prepared and that this suite is pointed at the right place.
 APP_TABLES = (
     "agent_run_events",
+    "agent_run_lifecycle",
+    "agent_run_lifecycle_transitions",
     "agent_runs",
     "ai_usage",
     "cards",

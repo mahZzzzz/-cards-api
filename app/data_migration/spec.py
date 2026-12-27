@@ -29,9 +29,11 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 # Batch A (0002_agent_role) widened users.role to accept 'agent'; Batch B
 # (0003_assignee_identity) added cards.assignee_id with a users FK; C1d-1b
 # (0004_agent_runs) added the additive Agent Run claim and sanitized audit
-# tables. A data-migration target must therefore be prepared with the reviewed
-# offline SQL through head so its schema matches the source spec.
-EXPECTED_ALEMBIC_REVISION = "0004_agent_runs"
+# tables; C5b (0005_agent_lifecycle_persistence) added the additive lifecycle
+# state and transition audit tables. A data-migration target must therefore be
+# prepared with the reviewed offline SQL through head so its schema matches
+# the source spec.
+EXPECTED_ALEMBIC_REVISION = "0005_agent_lifecycle_persistence"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
@@ -118,8 +120,10 @@ class TableSpec:
 
 
 # Insert order respects foreign keys: users before sessions and ai_usage,
-# cards before comments, cards/users before agent_runs, and agent_runs before
-# agent_run_events. counters and login_attempts have no dependencies.
+# cards before comments, cards/users before agent_runs, agent_runs before
+# agent_run_events and agent_run_lifecycle, and agent_run_lifecycle before
+# agent_run_lifecycle_transitions. counters and login_attempts have no
+# dependencies.
 TABLES: tuple[TableSpec, ...] = (
     TableSpec(
         "users",
@@ -206,6 +210,53 @@ TABLES: tuple[TableSpec, ...] = (
         ),
         ("id",),
         (Reference("run_id", "agent_runs", "id"),),
+    ),
+    TableSpec(
+        "agent_run_lifecycle",
+        (
+            ColumnSpec("run_id", "bigint"),
+            ColumnSpec("card_id", "bigint"),
+            ColumnSpec("agent_id", "bigint"),
+            ColumnSpec("worker_id", "text"),
+            ColumnSpec("fencing_token", "bigint"),
+            ColumnSpec("state", "text"),
+            ColumnSpec("transition_seq", "bigint"),
+            ColumnSpec("last_transition_id", "text", nullable=True),
+            ColumnSpec("last_reason", "text", nullable=True),
+            ColumnSpec("requires_reconciliation", "integer"),
+            ColumnSpec("recovery_required_at", "bigint", nullable=True),
+            ColumnSpec("recovered_at", "bigint", nullable=True),
+            ColumnSpec("created_at", "bigint"),
+            ColumnSpec("updated_at", "bigint"),
+        ),
+        ("run_id",),
+        (
+            Reference("run_id", "agent_runs", "id"),
+            Reference("card_id", "cards", "id"),
+            Reference("agent_id", "users", "id"),
+        ),
+    ),
+    TableSpec(
+        "agent_run_lifecycle_transitions",
+        (
+            ColumnSpec("run_id", "bigint"),
+            ColumnSpec("transition_seq", "bigint"),
+            ColumnSpec("transition_id", "text", nullable=True),
+            ColumnSpec("from_state", "text", nullable=True),
+            ColumnSpec("to_state", "text"),
+            ColumnSpec("reason", "text", nullable=True),
+            ColumnSpec("event", "text"),
+            ColumnSpec("actor_kind", "text"),
+            ColumnSpec("actor_id", "bigint", nullable=True),
+            ColumnSpec("worker_id", "text", nullable=True),
+            ColumnSpec("requires_reconciliation", "integer"),
+            ColumnSpec("created_at", "bigint"),
+        ),
+        ("run_id", "transition_seq"),
+        (
+            Reference("run_id", "agent_run_lifecycle", "run_id"),
+            Reference("actor_id", "users", "id"),
+        ),
     ),
     TableSpec(
         "counters",

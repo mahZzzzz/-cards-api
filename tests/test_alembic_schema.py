@@ -24,6 +24,8 @@ MIGRATIONS = ROOT / "migrations"
 
 APP_TABLES = {
     "agent_run_events",
+    "agent_run_lifecycle",
+    "agent_run_lifecycle_transitions",
     "agent_runs",
     "ai_usage",
     "cards",
@@ -34,7 +36,7 @@ APP_TABLES = {
     "users",
 }
 
-HEAD_REVISION = "0004_agent_runs"
+HEAD_REVISION = "0005_agent_lifecycle_persistence"
 
 
 def sqlite_url(path: Path) -> str:

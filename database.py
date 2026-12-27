@@ -53,15 +53,19 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # a future migration cannot drift silently.
 # Batch A advanced the head to 0002_agent_role (users.role CHECK accepts
 # 'agent'); Batch B advanced it to 0003_assignee_identity (cards.assignee_id
-# FK to users.id); C1d-1b advances it to 0004_agent_runs (additive claim and
-# sanitized audit tables). A PostgreSQL target must have the reviewed offline
-# SQL through head applied before this build will boot against it.
-POSTGRES_BASELINE_REVISION = "0004_agent_runs"
+# FK to users.id); C1d-1b advanced it to 0004_agent_runs (additive claim and
+# sanitized audit tables); C5b advances it to 0005_agent_lifecycle_persistence
+# (additive lifecycle state and transition audit tables). A PostgreSQL target
+# must have the reviewed offline SQL through head applied before this build
+# will boot against it.
+POSTGRES_BASELINE_REVISION = "0005_agent_lifecycle_persistence"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
 POSTGRES_REQUIRED_TABLES = (
     "agent_run_events",
+    "agent_run_lifecycle",
+    "agent_run_lifecycle_transitions",
     "agent_runs",
     "ai_usage",
     "cards",
@@ -738,6 +742,83 @@ def initialize_database():
                 CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_runs_one_active_card
                 ON agent_runs(card_id)
                 WHERE claim_state = 'claimed'
+            """)
+
+            # C5b: additive lifecycle persistence and append-only sanitized
+            # transition audit rows. No prompt, command, card text, output,
+            # credential, or secret columns exist. These tables are
+            # non-executable state only; no worker, dispatcher, or runner
+            # reads them to start work.
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_run_lifecycle (
+                    run_id INTEGER NOT NULL,
+                    card_id INTEGER NOT NULL,
+                    agent_id INTEGER NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    fencing_token INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    transition_seq INTEGER NOT NULL DEFAULT 0,
+                    last_transition_id TEXT,
+                    last_reason TEXT,
+                    requires_reconciliation INTEGER NOT NULL DEFAULT 0,
+                    recovery_required_at INTEGER,
+                    recovered_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (run_id),
+                    CHECK (length(worker_id) BETWEEN 1 AND 128),
+                    CHECK (fencing_token > 0),
+                    CHECK (state IN ('claimed', 'preparing', 'prepared', 'running', 'testing', 'delivery_pending', 'delivered', 'failed', 'cancelled', 'timed_out')),
+                    CHECK (transition_seq >= 0),
+                    CHECK (last_transition_id IS NULL OR length(last_transition_id) BETWEEN 1 AND 128),
+                    CHECK (last_reason IS NULL OR length(last_reason) BETWEEN 1 AND 128),
+                    CHECK (requires_reconciliation IN (0, 1)),
+                    CHECK (recovery_required_at IS NULL OR recovery_required_at >= 0),
+                    CHECK (recovered_at IS NULL OR recovered_at >= 0),
+                    CHECK (recovered_at IS NULL OR recovery_required_at IS NOT NULL),
+                    CHECK (created_at >= 0),
+                    CHECK (updated_at >= 0),
+                    FOREIGN KEY (run_id) REFERENCES agent_runs(id),
+                    FOREIGN KEY (card_id) REFERENCES cards(id),
+                    FOREIGN KEY (agent_id) REFERENCES users(id)
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_run_lifecycle_transitions (
+                    run_id INTEGER NOT NULL,
+                    transition_seq INTEGER NOT NULL,
+                    transition_id TEXT,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    reason TEXT,
+                    event TEXT NOT NULL,
+                    actor_kind TEXT NOT NULL,
+                    actor_id INTEGER,
+                    worker_id TEXT,
+                    requires_reconciliation INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    CHECK (transition_seq >= 0),
+                    CHECK (transition_id IS NULL OR length(transition_id) BETWEEN 1 AND 128),
+                    CHECK (from_state IS NULL OR from_state IN ('claimed', 'preparing', 'prepared', 'running', 'testing', 'delivery_pending', 'delivered', 'failed', 'cancelled', 'timed_out')),
+                    CHECK (to_state IN ('claimed', 'preparing', 'prepared', 'running', 'testing', 'delivery_pending', 'delivered', 'failed', 'cancelled', 'timed_out')),
+                    CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 128),
+                    CHECK (event IN ('agent_run.lifecycle.created', 'agent_run.lifecycle.transitioned', 'agent_run.lifecycle.recovered', 'agent_run.lifecycle.reconciliation_required')),
+                    CHECK (actor_kind IN ('worker', 'human', 'recovery')),
+                    CHECK (worker_id IS NULL OR length(worker_id) BETWEEN 1 AND 128),
+                    CHECK (requires_reconciliation IN (0, 1)),
+                    CHECK (created_at >= 0),
+                    PRIMARY KEY (run_id, transition_seq),
+                    FOREIGN KEY (run_id) REFERENCES agent_run_lifecycle(run_id),
+                    FOREIGN KEY (actor_id) REFERENCES users(id)
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                    ux_agent_run_lifecycle_transitions_idempotency
+                ON agent_run_lifecycle_transitions(run_id, transition_id)
+                WHERE transition_id IS NOT NULL
             """)
 
             # Existing databases created before the counters table must

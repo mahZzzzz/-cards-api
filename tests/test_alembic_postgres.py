@@ -17,6 +17,8 @@ MIGRATIONS = ROOT / "migrations"
 
 APP_TABLES = (
     "agent_run_events",
+    "agent_run_lifecycle",
+    "agent_run_lifecycle_transitions",
     "agent_runs",
     "ai_usage",
     "cards",
