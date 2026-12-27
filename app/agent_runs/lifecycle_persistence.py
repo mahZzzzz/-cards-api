@@ -555,14 +555,32 @@ def _existing_transition_matches(
     *,
     target_state: str,
     kind: str,
+    reason: str | None,
+    actor_id: int | None,
+    worker_id: str | None,
+    requires_reconciliation: bool,
 ) -> bool:
+    """Compare durable persisted transition fields with the incoming request.
+
+    Only values reliably stored on the append-only transition row are
+    compared. Preparation-plan contents are not persisted and are therefore
+    not part of this comparison.
+    """
     if existing["to_state"] != target_state:
+        return False
+    if existing["reason"] != reason:
+        return False
+    if existing["actor_id"] != actor_id:
+        return False
+    if existing["worker_id"] != worker_id:
+        return False
+    if bool(existing["requires_reconciliation"]) != requires_reconciliation:
         return False
     actor_kind = existing["actor_kind"]
     if kind == "preparation":
         return (
             actor_kind == "worker"
-            and existing["reason"] == "preparation_planned"
+            and reason == "preparation_planned"
             and existing["from_state"] == lifecycle.RUN_LIFECYCLE_STATE_CLAIMED
         )
     if kind == "cancel":
@@ -571,7 +589,7 @@ def _existing_transition_matches(
         return actor_kind == "recovery"
     # Generic worker transition. A preparation-plan row is a distinct
     # operation kind even though both are worker-authorized.
-    if actor_kind != "worker":
+    if kind != "transition" or actor_kind != "worker":
         return False
     if target_state == lifecycle.RUN_LIFECYCLE_STATE_PREPARING:
         return False
@@ -935,6 +953,10 @@ def apply_preparation_plan(
                 existing,
                 target_state=lifecycle.RUN_LIFECYCLE_STATE_PREPARING,
                 kind="preparation",
+                reason="preparation_planned",
+                actor_id=None,
+                worker_id=principal.worker_id,
+                requires_reconciliation=False,
             ):
                 return LifecycleTransitionResult(
                     record=state,
@@ -1070,6 +1092,10 @@ def apply_run_lifecycle_transition(
                 existing,
                 target_state=target_state,
                 kind="transition",
+                reason=reason,
+                actor_id=None,
+                worker_id=principal.worker_id,
+                requires_reconciliation=reason in _AMBIGUOUS_REASONS,
             ):
                 return LifecycleTransitionResult(
                     record=state,
@@ -1237,6 +1263,10 @@ def cancel_run_lifecycle_state(
                 existing,
                 target_state=lifecycle.RUN_LIFECYCLE_STATE_CANCELLED,
                 kind="cancel",
+                reason=effective_reason,
+                actor_id=actor.actor_id,
+                worker_id=None,
+                requires_reconciliation=False,
             ):
                 return LifecycleTransitionResult(
                     record=state,
@@ -1362,10 +1392,22 @@ def recover_interrupted_lifecycle(
             transition_id,
         )
         if existing is not None:
+            matching_reason = (
+                "delivery_outcome_ambiguous"
+                if delivery_effect_started
+                else reason
+            )
             if _existing_transition_matches(
                 existing,
                 target_state=target_state,
                 kind="recovery",
+                reason=matching_reason,
+                actor_id=None,
+                worker_id=principal.worker_id,
+                requires_reconciliation=(
+                    delivery_effect_started
+                    or matching_reason in _AMBIGUOUS_REASONS
+                ),
             ):
                 return LifecycleTransitionResult(
                     record=state,
