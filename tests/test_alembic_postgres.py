@@ -19,6 +19,8 @@ APP_TABLES = (
     "agent_run_events",
     "agent_run_lifecycle",
     "agent_run_lifecycle_transitions",
+    "agent_run_operation_intent_events",
+    "agent_run_operation_intents",
     "agent_runs",
     "ai_usage",
     "cards",

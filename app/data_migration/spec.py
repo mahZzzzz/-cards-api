@@ -30,10 +30,11 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 # (0003_assignee_identity) added cards.assignee_id with a users FK; C1d-1b
 # (0004_agent_runs) added the additive Agent Run claim and sanitized audit
 # tables; C5b (0005_agent_lifecycle_persistence) added the additive lifecycle
-# state and transition audit tables. A data-migration target must therefore be
-# prepared with the reviewed offline SQL through head so its schema matches
-# the source spec.
-EXPECTED_ALEMBIC_REVISION = "0005_agent_lifecycle_persistence"
+# state and transition audit tables; C6b (0006_agent_operation_intent) added
+# the additive operation-intent and sanitized intent audit tables. A
+# data-migration target must therefore be prepared with the reviewed offline
+# SQL through head so its schema matches the source spec.
+EXPECTED_ALEMBIC_REVISION = "0006_agent_operation_intent"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"
@@ -121,9 +122,10 @@ class TableSpec:
 
 # Insert order respects foreign keys: users before sessions and ai_usage,
 # cards before comments, cards/users before agent_runs, agent_runs before
-# agent_run_events and agent_run_lifecycle, and agent_run_lifecycle before
-# agent_run_lifecycle_transitions. counters and login_attempts have no
-# dependencies.
+# agent_run_events and agent_run_lifecycle, agent_run_lifecycle before
+# agent_run_lifecycle_transitions and agent_run_operation_intents, and
+# agent_run_operation_intents before agent_run_operation_intent_events.
+# counters and login_attempts have no dependencies.
 TABLES: tuple[TableSpec, ...] = (
     TableSpec(
         "users",
@@ -255,6 +257,61 @@ TABLES: tuple[TableSpec, ...] = (
         ("run_id", "transition_seq"),
         (
             Reference("run_id", "agent_run_lifecycle", "run_id"),
+            Reference("actor_id", "users", "id"),
+        ),
+    ),
+    TableSpec(
+        "agent_run_operation_intents",
+        (
+            ColumnSpec("operation_id", "text"),
+            ColumnSpec("run_id", "bigint"),
+            ColumnSpec("operation_type", "text"),
+            ColumnSpec("idempotency_key", "text"),
+            ColumnSpec("fingerprint_version", "text"),
+            ColumnSpec("request_fingerprint", "text"),
+            ColumnSpec("worker_id", "text"),
+            ColumnSpec("fencing_token", "bigint"),
+            ColumnSpec("lifecycle_version", "bigint"),
+            ColumnSpec("state", "text"),
+            ColumnSpec("version", "bigint"),
+            ColumnSpec("external_operation_id", "text", nullable=True),
+            ColumnSpec("reconciliation_reason", "text", nullable=True),
+            ColumnSpec("reconciliation_metadata", "text"),
+            ColumnSpec("dispatch_started_at", "bigint", nullable=True),
+            ColumnSpec("completed_at", "bigint", nullable=True),
+            ColumnSpec("created_at", "bigint"),
+            ColumnSpec("updated_at", "bigint"),
+        ),
+        ("operation_id",),
+        (Reference("run_id", "agent_run_lifecycle", "run_id"),),
+    ),
+    TableSpec(
+        "agent_run_operation_intent_events",
+        (
+            ColumnSpec("operation_id", "text"),
+            ColumnSpec("event_seq", "bigint"),
+            ColumnSpec("event_id", "text", nullable=True),
+            ColumnSpec("event", "text"),
+            ColumnSpec("from_state", "text", nullable=True),
+            ColumnSpec("to_state", "text"),
+            ColumnSpec("reason", "text", nullable=True),
+            ColumnSpec("actor_kind", "text"),
+            ColumnSpec("actor_id", "bigint", nullable=True),
+            ColumnSpec("worker_id", "text", nullable=True),
+            ColumnSpec("fencing_token", "bigint", nullable=True),
+            ColumnSpec("lifecycle_version", "bigint", nullable=True),
+            ColumnSpec("version", "bigint"),
+            ColumnSpec("external_operation_id", "text", nullable=True),
+            ColumnSpec("metadata", "text"),
+            ColumnSpec("created_at", "bigint"),
+        ),
+        ("operation_id", "event_seq"),
+        (
+            Reference(
+                "operation_id",
+                "agent_run_operation_intents",
+                "operation_id",
+            ),
             Reference("actor_id", "users", "id"),
         ),
     ),

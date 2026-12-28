@@ -26,6 +26,8 @@ APP_TABLES = {
     "agent_run_events",
     "agent_run_lifecycle",
     "agent_run_lifecycle_transitions",
+    "agent_run_operation_intent_events",
+    "agent_run_operation_intents",
     "agent_runs",
     "ai_usage",
     "cards",
@@ -36,7 +38,7 @@ APP_TABLES = {
     "users",
 }
 
-HEAD_REVISION = "0005_agent_lifecycle_persistence"
+HEAD_REVISION = "0006_agent_operation_intent"
 
 
 def sqlite_url(path: Path) -> str:

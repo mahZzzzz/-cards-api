@@ -31,6 +31,7 @@ from app.agent_runs import service as agent_run_service
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_REVISION = "0005_agent_lifecycle_persistence"
+HEAD_REVISION = "0006_agent_operation_intent"
 
 LIFECYCLE_TABLE = persistence.LIFECYCLE_TABLE
 TRANSITION_TABLE = persistence.LIFECYCLE_TRANSITION_TABLE
@@ -2722,7 +2723,7 @@ def test_sqlite_bootstrap_and_alembic_migrated_schemas_match_on_disposable_dbs(
         ).fetchone()[0]
     finally:
         connection.close()
-    assert revision == MIGRATION_REVISION
+    assert revision == HEAD_REVISION
 
     connection = sqlite3.connect(str(bootstrap_path))
     try:

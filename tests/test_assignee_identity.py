@@ -45,7 +45,7 @@ MIGRATIONS = ROOT / "migrations"
 
 AGENT_REVISION = "0002_agent_role"
 IDENTITY_REVISION = "0003_assignee_identity"
-HEAD_REVISION = "0005_agent_lifecycle_persistence"
+HEAD_REVISION = "0006_agent_operation_intent"
 
 UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
 CONFLICTING_ASSIGNEES_DETAIL = "Cannot set both 'assignee' and 'assignee_id'"
@@ -375,6 +375,45 @@ def _snapshot_source(tmp_path, cards_rows):
                 requires_reconciliation INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (run_id, transition_seq)
+            );
+            CREATE TABLE agent_run_operation_intents (
+                operation_id TEXT PRIMARY KEY,
+                run_id INTEGER NOT NULL REFERENCES agent_run_lifecycle(run_id),
+                operation_type TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                fingerprint_version TEXT NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                worker_id TEXT NOT NULL,
+                fencing_token INTEGER NOT NULL,
+                lifecycle_version INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                external_operation_id TEXT,
+                reconciliation_reason TEXT,
+                reconciliation_metadata TEXT NOT NULL,
+                dispatch_started_at INTEGER,
+                completed_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE agent_run_operation_intent_events (
+                operation_id TEXT NOT NULL REFERENCES agent_run_operation_intents(operation_id),
+                event_seq INTEGER NOT NULL,
+                event_id TEXT,
+                event TEXT NOT NULL,
+                from_state TEXT,
+                to_state TEXT NOT NULL,
+                reason TEXT,
+                actor_kind TEXT NOT NULL,
+                actor_id INTEGER REFERENCES users(id),
+                worker_id TEXT,
+                fencing_token INTEGER,
+                lifecycle_version INTEGER,
+                version INTEGER NOT NULL,
+                external_operation_id TEXT,
+                metadata TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (operation_id, event_seq)
             );
             INSERT INTO users (id, username, password_hash, role, created_at)
                 VALUES (1, 'owner', 'h', 'member', '2026-01-01');

@@ -54,11 +54,12 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # Batch A advanced the head to 0002_agent_role (users.role CHECK accepts
 # 'agent'); Batch B advanced it to 0003_assignee_identity (cards.assignee_id
 # FK to users.id); C1d-1b advanced it to 0004_agent_runs (additive claim and
-# sanitized audit tables); C5b advances it to 0005_agent_lifecycle_persistence
-# (additive lifecycle state and transition audit tables). A PostgreSQL target
-# must have the reviewed offline SQL through head applied before this build
-# will boot against it.
-POSTGRES_BASELINE_REVISION = "0005_agent_lifecycle_persistence"
+# sanitized audit tables); C5b advanced it to 0005_agent_lifecycle_persistence
+# (additive lifecycle state and transition audit tables); C6b advances it to
+# 0006_agent_operation_intent (additive operation-intent and sanitized audit
+# tables). A PostgreSQL target must have the reviewed offline SQL through head
+# applied before this build will boot against it.
+POSTGRES_BASELINE_REVISION = "0006_agent_operation_intent"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
@@ -66,6 +67,8 @@ POSTGRES_REQUIRED_TABLES = (
     "agent_run_events",
     "agent_run_lifecycle",
     "agent_run_lifecycle_transitions",
+    "agent_run_operation_intent_events",
+    "agent_run_operation_intents",
     "agent_runs",
     "ai_usage",
     "cards",
@@ -819,6 +822,106 @@ def initialize_database():
                     ux_agent_run_lifecycle_transitions_idempotency
                 ON agent_run_lifecycle_transitions(run_id, transition_id)
                 WHERE transition_id IS NOT NULL
+            """)
+
+            # C6b: additive durable operation-intent persistence and
+            # append-only sanitized intent audit rows. No prompt, command,
+            # card text, output, credential, or secret columns exist. These
+            # tables are non-executable state only; no dispatcher, executor, or
+            # runner reads them to start work.
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_run_operation_intents (
+                    operation_id TEXT NOT NULL,
+                    run_id INTEGER NOT NULL,
+                    operation_type TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    fingerprint_version TEXT NOT NULL DEFAULT 'sha256-v1',
+                    request_fingerprint TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    fencing_token INTEGER NOT NULL,
+                    lifecycle_version INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    external_operation_id TEXT,
+                    reconciliation_reason TEXT,
+                    reconciliation_metadata TEXT NOT NULL DEFAULT '{}',
+                    dispatch_started_at INTEGER,
+                    completed_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (operation_id),
+                    CHECK (length(operation_id) BETWEEN 1 AND 128),
+                    CHECK (operation_type IN ('prepare_isolation', 'run_tests', 'commit_branch', 'run_agent', 'push_branch', 'create_pull_request', 'cleanup')),
+                    CHECK (length(idempotency_key) BETWEEN 1 AND 128),
+                    CHECK (fingerprint_version = 'sha256-v1'),
+                    CHECK (length(request_fingerprint) = 64),
+                    CHECK (length(worker_id) BETWEEN 1 AND 128),
+                    CHECK (fencing_token > 0),
+                    CHECK (lifecycle_version >= 0),
+                    CHECK (state IN ('recorded_not_dispatched', 'side_effect_may_have_started', 'confirmed_succeeded', 'confirmed_failed', 'ambiguous', 'requires_reconciliation')),
+                    CHECK (version >= 1),
+                    CHECK (external_operation_id IS NULL OR length(external_operation_id) BETWEEN 1 AND 128),
+                    CHECK (reconciliation_reason IS NULL OR length(reconciliation_reason) BETWEEN 1 AND 128),
+                    CHECK (length(reconciliation_metadata) <= 1024),
+                    CHECK (dispatch_started_at IS NULL OR dispatch_started_at >= 0),
+                    CHECK (completed_at IS NULL OR completed_at >= 0),
+                    CHECK (created_at >= 0),
+                    CHECK (updated_at >= 0),
+                    CHECK (completed_at IS NULL OR dispatch_started_at IS NOT NULL),
+                    CHECK ((state IN ('confirmed_succeeded', 'confirmed_failed') AND completed_at IS NOT NULL) OR (state NOT IN ('confirmed_succeeded', 'confirmed_failed') AND completed_at IS NULL)),
+                    FOREIGN KEY (run_id) REFERENCES agent_run_lifecycle(run_id)
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                    ux_agent_run_operation_intents_idempotency
+                ON agent_run_operation_intents(run_id, idempotency_key)
+            """)
+
+            execute_sql(connection, """
+                CREATE TABLE IF NOT EXISTS agent_run_operation_intent_events (
+                    operation_id TEXT NOT NULL,
+                    event_seq INTEGER NOT NULL,
+                    event_id TEXT,
+                    event TEXT NOT NULL,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    reason TEXT,
+                    actor_kind TEXT NOT NULL,
+                    actor_id INTEGER,
+                    worker_id TEXT,
+                    fencing_token INTEGER,
+                    lifecycle_version INTEGER,
+                    version INTEGER NOT NULL,
+                    external_operation_id TEXT,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (operation_id, event_seq),
+                    CHECK (event_seq >= 1),
+                    CHECK (event_id IS NULL OR length(event_id) BETWEEN 1 AND 128),
+                    CHECK (event IN ('agent_operation.intent.created', 'agent_operation.dispatch.started', 'agent_operation.outcome.recorded', 'agent_operation.reconciliation.required', 'agent_operation.reconciled')),
+                    CHECK (from_state IS NULL OR from_state IN ('recorded_not_dispatched', 'side_effect_may_have_started', 'confirmed_succeeded', 'confirmed_failed', 'ambiguous', 'requires_reconciliation')),
+                    CHECK (to_state IN ('recorded_not_dispatched', 'side_effect_may_have_started', 'confirmed_succeeded', 'confirmed_failed', 'ambiguous', 'requires_reconciliation')),
+                    CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 128),
+                    CHECK (actor_kind IN ('worker', 'human', 'recovery')),
+                    CHECK (worker_id IS NULL OR length(worker_id) BETWEEN 1 AND 128),
+                    CHECK (fencing_token IS NULL OR fencing_token > 0),
+                    CHECK (lifecycle_version IS NULL OR lifecycle_version >= 0),
+                    CHECK (version >= 1),
+                    CHECK (external_operation_id IS NULL OR length(external_operation_id) BETWEEN 1 AND 128),
+                    CHECK (length(metadata) <= 1024),
+                    CHECK (created_at >= 0),
+                    FOREIGN KEY (operation_id) REFERENCES agent_run_operation_intents(operation_id),
+                    FOREIGN KEY (actor_id) REFERENCES users(id)
+                )
+            """)
+
+            execute_sql(connection, """
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                    ux_agent_run_operation_intent_events_event_id
+                ON agent_run_operation_intent_events(operation_id, event_id)
+                WHERE event_id IS NOT NULL
             """)
 
             # Existing databases created before the counters table must
