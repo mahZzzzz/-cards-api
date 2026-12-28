@@ -55,6 +55,19 @@ TERMINAL_OPERATION_INTENT_STATES = frozenset(
     }
 )
 
+# States that may represent an external effect whose outcome is unresolved.
+# ``side_effect_may_have_started`` is included conservatively: the external
+# effect may already have occurred even before an ambiguity is recorded.
+# ``recorded_not_dispatched`` and terminal states are provably effect-free or
+# resolved and therefore do not block a new intent.
+UNRESOLVED_OPERATION_INTENT_STATES = frozenset(
+    {
+        OPERATION_INTENT_STATE_SIDE_EFFECT_STARTED,
+        OPERATION_INTENT_STATE_AMBIGUOUS,
+        OPERATION_INTENT_STATE_RECONCILIATION_REQUIRED,
+    }
+)
+
 OPERATION_EVENT_CREATED = "agent_operation.intent.created"
 OPERATION_EVENT_DISPATCH_STARTED = "agent_operation.dispatch.started"
 OPERATION_EVENT_OUTCOME_RECORDED = "agent_operation.outcome.recorded"
@@ -1134,6 +1147,24 @@ def _select_intent_by_key(
     return dict(row) if row is not None else None
 
 
+def _select_blocking_intents_for_card(connection, card_id: int):
+    states = sorted(UNRESOLVED_OPERATION_INTENT_STATES)
+    placeholders = ", ".join("?" for _ in states)
+    rows = execute_sql(
+        connection,
+        f"""
+        SELECT i.operation_id, i.state
+        FROM {INTENT_TABLE} AS i
+        JOIN agent_run_lifecycle AS l ON l.run_id = i.run_id
+        WHERE l.card_id = ?
+          AND i.state IN ({placeholders})
+        ORDER BY i.operation_id ASC
+        """,
+        (card_id, *states),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def _select_event_by_id(
     connection,
     operation_id: str,
@@ -1613,6 +1644,18 @@ def create_operation_intent(
                     replayed=True,
                 )
             raise OperationIntentConflictError()
+
+        # The card row lock acquired above serializes intent creation and
+        # transitions for all runs of this card. Any unresolved intent on the
+        # card blocks a new intent, regardless of key, operation ID, run ID,
+        # worker, fencing token, or lifecycle version: persisted operation
+        # identity cannot prove that another operation on the same card is
+        # independent of an effect that may already have occurred.
+        if _select_blocking_intents_for_card(connection, card_id):
+            raise OperationIntentReconciliationRequiredError(
+                "reconciliation_required",
+                "An unresolved operation intent blocks new operations for this card.",
+            )
 
         _validate_active_boundary(
             lifecycle_row,
@@ -2366,6 +2409,7 @@ __all__ = [
     "OPERATION_SCOPES",
     "REASON_CODES",
     "TERMINAL_OPERATION_INTENT_STATES",
+    "UNRESOLVED_OPERATION_INTENT_STATES",
     "OperationIntentAuditEvent",
     "OperationIntentAuthorizationError",
     "OperationIntentConflictError",
