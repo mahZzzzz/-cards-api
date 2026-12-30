@@ -1,9 +1,11 @@
 """Non-executable Agent Worker selection and claiming contract (C2b).
 
-This module implements only the coordination boundary described in
+This module implements the coordination boundary described in
 ``docs/adr/0006-agent-worker-selection-claim.md``: read-only bounded candidate
 selection, fail-closed worker identity, and assignment-scoped atomic claiming
-through the existing C1d persistence primitives. It starts no worker, loop,
+through the existing C1d persistence primitives, plus the pure C8b Worker
+credential admission gate from
+``docs/adr/0012-worker-trust-runtime-readiness.md``. It starts no worker, loop,
 scheduler, dispatch, or execution, and ``app.agent_runner`` remains unchanged
 and disabled by default.
 """
@@ -13,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import database
-from app.agent_runs import repository
+from app.agent_runs import repository, trust
 from app.agent_runs.service import (
     AGENT_RUN_STATE_CLAIMED,
     AgentRunClaim,
@@ -45,6 +47,22 @@ _REASON_STALE_RECOVERY_REQUIRED = "stale_claim_recovery_required"
 _REASON_IDEMPOTENCY_CONFLICT = "idempotency_key_conflict"
 _REASON_PERSISTENCE_FAILURE = "persistence_failure"
 
+_ADMISSION_CREDENTIAL_REASONS = frozenset(
+    {
+        trust.REASON_INVALID_CREDENTIAL,
+        trust.REASON_EXPIRED_CREDENTIAL,
+        trust.REASON_REVOKED_CREDENTIAL,
+        trust.REASON_INSUFFICIENT_SCOPE,
+    }
+)
+_AUTHORIZATION_REASONS = frozenset(
+    {
+        _REASON_WORKER_FORBIDDEN,
+        _REASON_INVALID_REQUEST,
+        *_ADMISSION_CREDENTIAL_REASONS,
+    }
+)
+
 
 class AgentWorkerError(Exception):
     """Base class for sanitized Agent Worker domain errors."""
@@ -68,6 +86,19 @@ class AgentWorkerAuthorizationError(AgentWorkerError):
     """The caller is not an authenticated Worker principal."""
 
     reason = _REASON_WORKER_FORBIDDEN
+
+    def __init__(
+        self,
+        message: str = "An authenticated Worker principal is required.",
+        *,
+        reason: str = _REASON_WORKER_FORBIDDEN,
+    ) -> None:
+        super().__init__(message)
+        self.reason = (
+            reason
+            if reason in _AUTHORIZATION_REASONS
+            else _REASON_WORKER_FORBIDDEN
+        )
 
 
 class AgentWorkerCardEligibilityError(AgentWorkerError):
@@ -147,6 +178,107 @@ def _is_valid_worker_id(value) -> bool:
         and bool(value.strip())
         and all(character.isprintable() for character in value)
     )
+
+
+def _is_safe_admission_text(value) -> bool:
+    if type(value) is not str:
+        return False
+    try:
+        value.encode("utf-8")
+    except Exception:
+        return False
+    return True
+
+
+def _is_safe_admission_scope_set(value) -> bool:
+    return (
+        type(value) is frozenset
+        and bool(value)
+        and all(
+            type(scope) is str and scope in trust.WORKER_SCOPES
+            for scope in value
+        )
+    )
+
+
+def _is_safe_presented_credential(credential) -> bool:
+    if type(credential) is not trust.WorkerCredential:
+        return False
+    try:
+        credential_id = getattr(credential, "credential_id", None)
+        secret = getattr(credential, "secret", None)
+        worker_id = getattr(credential, "worker_id", None)
+        scopes = getattr(credential, "scopes", None)
+        issued_at = getattr(credential, "issued_at", None)
+        expires_at = getattr(credential, "expires_at", None)
+        generation = getattr(credential, "generation", None)
+        authority_id = getattr(credential, "authority_id", None)
+    except Exception:
+        return False
+    return (
+        _is_safe_admission_text(credential_id)
+        and _is_valid_worker_id(credential_id)
+        and _is_safe_admission_text(secret)
+        and _is_safe_admission_text(worker_id)
+        and _is_valid_worker_id(worker_id)
+        and _is_safe_admission_scope_set(scopes)
+        and _is_non_negative_int(issued_at)
+        and _is_non_negative_int(expires_at)
+        and _is_positive_int(generation)
+        and _is_safe_admission_text(authority_id)
+    )
+
+
+def _is_valid_admitted_principal(
+    *,
+    authority,
+    principal,
+    credential,
+    now,
+) -> bool:
+    if type(principal) is not trust.WorkerPrincipal:
+        return False
+    if type(credential) is not trust.WorkerCredential:
+        return False
+    try:
+        worker_id = getattr(principal, "worker_id", None)
+        scopes = getattr(principal, "scopes", None)
+        credential_id = getattr(principal, "credential_id", None)
+        issued_at = getattr(principal, "issued_at", None)
+        expires_at = getattr(principal, "expires_at", None)
+        generation = getattr(principal, "generation", None)
+        presented_credential_id = getattr(credential, "credential_id", None)
+        records = getattr(authority, "_records", None)
+    except Exception:
+        return False
+    if not (
+        _is_safe_admission_text(worker_id)
+        and _is_valid_worker_id(worker_id)
+        and _is_safe_admission_scope_set(scopes)
+        and _is_safe_admission_text(credential_id)
+        and _is_valid_worker_id(credential_id)
+        and _is_non_negative_int(issued_at)
+        and _is_non_negative_int(expires_at)
+        and _is_positive_int(generation)
+        and issued_at <= now < expires_at
+        and credential_id == presented_credential_id
+    ):
+        return False
+    if type(records) is not dict:
+        return False
+    record = records.get(credential_id)
+    if record is None:
+        return False
+    try:
+        return (
+            getattr(record, "worker_id", None) == worker_id
+            and getattr(record, "scopes", None) == scopes
+            and getattr(record, "issued_at", None) == issued_at
+            and getattr(record, "expires_at", None) == expires_at
+            and getattr(record, "generation", None) == generation
+        )
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -302,6 +434,108 @@ def _emit(
         actor=actor,
         **metadata,
     )
+
+
+def admit_worker_credential(
+    *,
+    authority,
+    credential,
+    required_scope,
+    now,
+    expected_worker_id=None,
+) -> trust.WorkerPrincipal:
+    """Verify a Worker credential and return only a sealed Worker principal.
+
+    This is a pure, non-executable admission gate. It requires an explicitly
+    supplied, exact :class:`trust.WorkerIdentityAuthority`, delegates all
+    credential verification to that authority, and fails closed with fixed
+    sanitized reasons. It never returns the directly constructible
+    :class:`worker.WorkerPrincipal` or creates any state.
+    """
+
+    if type(authority) is not trust.WorkerIdentityAuthority:
+        raise AgentWorkerAuthorizationError(
+            "A trusted Worker identity authority is required.",
+            reason=_REASON_INVALID_REQUEST,
+        )
+    if (
+        not isinstance(required_scope, str)
+        or required_scope not in trust.WORKER_SCOPES
+    ):
+        raise AgentWorkerValidationError(
+            "required_scope must be a known Worker scope."
+        )
+    if not _is_non_negative_int(now):
+        raise AgentWorkerValidationError(
+            "now must be a non-negative integer."
+        )
+    if expected_worker_id is not None and not _is_valid_worker_id(
+        expected_worker_id
+    ):
+        raise AgentWorkerValidationError(
+            "expected_worker_id must be a non-empty bounded printable string."
+        )
+
+    if type(credential) is trust.WorkerCredential and not (
+        _is_safe_presented_credential(credential)
+    ):
+        raise AgentWorkerAuthorizationError(
+            "Worker credential verification failed.",
+            reason=trust.REASON_INVALID_CREDENTIAL,
+        )
+
+    verification_failure = None
+    principal = None
+    try:
+        principal = authority.verify_credential(
+            credential=credential,
+            required_scope=required_scope,
+            now=now,
+        )
+    except trust.WorkerTrustError as error:
+        reason = getattr(error, "reason", None)
+        verification_failure = (
+            reason
+            if type(reason) is str
+            else trust.REASON_INVALID_CREDENTIAL
+        )
+    except Exception:
+        verification_failure = trust.REASON_INVALID_CREDENTIAL
+
+    if verification_failure is not None:
+        if verification_failure in _ADMISSION_CREDENTIAL_REASONS:
+            raise AgentWorkerAuthorizationError(
+                "Worker credential verification failed.",
+                reason=verification_failure,
+            ) from None
+        raise AgentWorkerValidationError(
+            "Worker credential verification context is invalid."
+        ) from None
+
+    if not _is_valid_admitted_principal(
+        authority=authority,
+        principal=principal,
+        credential=credential,
+        now=now,
+    ):
+        raise AgentWorkerAuthorizationError(
+            "Worker credential verification failed.",
+            reason=trust.REASON_INVALID_CREDENTIAL,
+        )
+    if required_scope not in principal.scopes:
+        raise AgentWorkerAuthorizationError(
+            "Worker credential does not grant the required scope.",
+            reason=trust.REASON_INSUFFICIENT_SCOPE,
+        )
+    if (
+        expected_worker_id is not None
+        and principal.worker_id != expected_worker_id
+    ):
+        raise AgentWorkerAuthorizationError(
+            "Worker credential does not match the expected Worker identity.",
+            reason=trust.REASON_INVALID_CREDENTIAL,
+        )
+    return principal
 
 
 def resolve_worker_principal(*, credential=None) -> WorkerPrincipal:
@@ -752,6 +986,7 @@ def claim_worker_card(
 
 
 __all__ = [
+    "admit_worker_credential",
     "AgentWorkerAuthorizationError",
     "AgentWorkerCardEligibilityError",
     "AgentWorkerClaimConflictError",
