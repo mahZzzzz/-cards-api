@@ -31,10 +31,11 @@ PROJECT_DATABASE = (PROJECT_ROOT / "cards.db").resolve()
 # (0004_agent_runs) added the additive Agent Run claim and sanitized audit
 # tables; C5b (0005_agent_lifecycle_persistence) added the additive lifecycle
 # state and transition audit tables; C6b (0006_agent_operation_intent) added
-# the additive operation-intent and sanitized intent audit tables. A
-# data-migration target must therefore be prepared with the reviewed offline
-# SQL through head so its schema matches the source spec.
-EXPECTED_ALEMBIC_REVISION = "0006_agent_operation_intent"
+# the additive operation-intent and sanitized intent audit tables; C7b
+# (0007_agent_operation_intent_hardening) closed the reason and fingerprint
+# CHECK constraints. A data-migration target must therefore be prepared with
+# the reviewed offline SQL through head so its schema matches the source spec.
+EXPECTED_ALEMBIC_REVISION = "0007_agent_operation_intent_hardening"
 
 CARD_COUNTER = "next_card_id"
 COMMENT_COUNTER = "next_comment_id"

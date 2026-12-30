@@ -10,9 +10,10 @@ Agent/LLM execution is touched.
 
 The C6c-1 high-severity bypass findings are fixed by the C6c-2 unresolved
 intent guard and asserted as ordinary passing regression tests. The three
-deferred database CHECK hardening gaps remain isolated in strict xfail tests;
-intentional fail-closed behavior and residual limitations are asserted
-separately.
+deferred database CHECK hardening gaps are closed by revision
+``0007_agent_operation_intent_hardening`` and asserted as ordinary passing
+regression tests; intentional fail-closed behavior and residual limitations are
+asserted separately.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ INTENT_TABLE = intents.INTENT_TABLE
 AUDIT_TABLE = intents.AUDIT_TABLE
 LIFECYCLE_TABLE = persistence.LIFECYCLE_TABLE
 TRANSITION_TABLE = persistence.LIFECYCLE_TRANSITION_TABLE
-MIGRATION_HEAD = "0006_agent_operation_intent"
+MIGRATION_HEAD = "0007_agent_operation_intent_hardening"
 
 ALLOWED_STATES = frozenset(
     {
@@ -3170,14 +3171,6 @@ def test_reconciliation_metadata_canonicalization_bounds_and_secret_safety(
     ) == 4
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Confirmed schema hardening gap C6c-1-2a (low): the ADR requires a "
-        "closed reason code with no free text, but the DDL CHECK only bounds "
-        "length, so direct SQL accepts a free-text intent reconciliation_reason."
-    ),
-)
 def test_database_checks_reject_free_text_intent_reconciliation_reason(
     seeded_users,
     seeded_agent,
@@ -3192,14 +3185,6 @@ def test_database_checks_reject_free_text_intent_reconciliation_reason(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Confirmed schema hardening gap C6c-1-2b (low): the ADR requires a "
-        "lowercase canonical SHA-256 hex fingerprint, but the DDL CHECK only "
-        "bounds length, so direct SQL accepts 64 non-hex characters."
-    ),
-)
 def test_database_checks_reject_non_hex_request_fingerprint(
     seeded_users,
     seeded_agent,
@@ -3214,14 +3199,6 @@ def test_database_checks_reject_non_hex_request_fingerprint(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Confirmed schema hardening gap C6c-1-2c (low): the ADR requires audit "
-        "reason values to be fixed closed reason codes, but the DDL CHECK only "
-        "bounds length, so direct SQL accepts free-text audit reasons."
-    ),
-)
 def test_database_checks_reject_free_text_audit_reason(
     seeded_users,
     seeded_agent,

@@ -45,7 +45,7 @@ MIGRATIONS = ROOT / "migrations"
 
 AGENT_REVISION = "0002_agent_role"
 IDENTITY_REVISION = "0003_assignee_identity"
-HEAD_REVISION = "0006_agent_operation_intent"
+HEAD_REVISION = "0007_agent_operation_intent_hardening"
 
 UNKNOWN_ASSIGNEE_ID_DETAIL = "Assignee does not reference a known user"
 CONFLICTING_ASSIGNEES_DETAIL = "Cannot set both 'assignee' and 'assignee_id'"

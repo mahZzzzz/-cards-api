@@ -38,7 +38,7 @@ APP_TABLES = {
     "users",
 }
 
-HEAD_REVISION = "0006_agent_operation_intent"
+HEAD_REVISION = "0007_agent_operation_intent_hardening"
 
 
 def sqlite_url(path: Path) -> str:

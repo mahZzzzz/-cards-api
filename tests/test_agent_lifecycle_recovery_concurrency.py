@@ -31,7 +31,7 @@ from app.agent_runs import service as agent_run_service
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_REVISION = "0005_agent_lifecycle_persistence"
-HEAD_REVISION = "0006_agent_operation_intent"
+HEAD_REVISION = "0007_agent_operation_intent_hardening"
 
 LIFECYCLE_TABLE = persistence.LIFECYCLE_TABLE
 TRANSITION_TABLE = persistence.LIFECYCLE_TRANSITION_TABLE

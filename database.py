@@ -57,9 +57,11 @@ ALLOW_POSTGRES_IN_TESTS_ENV = "DATABASE_ALLOW_POSTGRES_IN_TESTS"
 # sanitized audit tables); C5b advanced it to 0005_agent_lifecycle_persistence
 # (additive lifecycle state and transition audit tables); C6b advances it to
 # 0006_agent_operation_intent (additive operation-intent and sanitized audit
-# tables). A PostgreSQL target must have the reviewed offline SQL through head
-# applied before this build will boot against it.
-POSTGRES_BASELINE_REVISION = "0006_agent_operation_intent"
+# tables); C7b advances it to 0007_agent_operation_intent_hardening (closed
+# reason and fingerprint CHECK constraints). A PostgreSQL target must have the
+# reviewed offline SQL through head applied before this build will boot
+# against it.
+POSTGRES_BASELINE_REVISION = "0007_agent_operation_intent_hardening"
 
 ALEMBIC_VERSION_TABLE = "alembic_version"
 
@@ -869,6 +871,8 @@ def initialize_database():
                     CHECK (updated_at >= 0),
                     CHECK (completed_at IS NULL OR dispatch_started_at IS NOT NULL),
                     CHECK ((state IN ('confirmed_succeeded', 'confirmed_failed') AND completed_at IS NOT NULL) OR (state NOT IN ('confirmed_succeeded', 'confirmed_failed') AND completed_at IS NULL)),
+                    CHECK (request_fingerprint NOT GLOB '*[^0-9a-f]*'),
+                    CHECK (reconciliation_reason IS NULL OR reconciliation_reason IN ('intent_created', 'dispatch_started', 'provider_ack_success', 'provider_ack_failed', 'response_lost', 'provider_timeout', 'connection_lost', 'worker_interrupted', 'lease_expired', 'reconciliation_required', 'reconciliation_unavailable', 'read_only_evidence', 'human_review_confirmed', 'human_review_rejected', 'cancelled_before_dispatch', 'untrusted_evidence')),
                     FOREIGN KEY (run_id) REFERENCES agent_run_lifecycle(run_id)
                 )
             """)
@@ -912,6 +916,7 @@ def initialize_database():
                     CHECK (external_operation_id IS NULL OR length(external_operation_id) BETWEEN 1 AND 128),
                     CHECK (length(metadata) <= 1024),
                     CHECK (created_at >= 0),
+                    CHECK (reason IS NULL OR reason IN ('intent_created', 'dispatch_started', 'provider_ack_success', 'provider_ack_failed', 'response_lost', 'provider_timeout', 'connection_lost', 'worker_interrupted', 'lease_expired', 'reconciliation_required', 'reconciliation_unavailable', 'read_only_evidence', 'human_review_confirmed', 'human_review_rejected', 'cancelled_before_dispatch', 'untrusted_evidence')),
                     FOREIGN KEY (operation_id) REFERENCES agent_run_operation_intents(operation_id),
                     FOREIGN KEY (actor_id) REFERENCES users(id)
                 )
