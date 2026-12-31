@@ -44,11 +44,12 @@ test suites against a disposable rehearsal database, while SQLite remains
 the default backend and no production cutover has been performed or
 approved. When `DATABASE_URL` selects PostgreSQL, startup first runs a
 read-only preflight that verifies connectivity, the baseline tables and
-the application's current Alembic revision (`0003_assignee_identity`), and
-refuses to boot otherwise.
-Online PostgreSQL Alembic migrations remain disabled, so the baseline
-schema is prepared from reviewed offline SQL applied manually. An
-explicitly invoked SQLite → PostgreSQL data migration command
+the application's current Alembic revision
+(`0007_agent_operation_intent_hardening`), and refuses to boot otherwise.
+Online PostgreSQL Alembic migrations remain disabled, so production
+PostgreSQL preparation requires explicitly reviewed offline SQL applied
+manually with operator approval. An explicitly invoked SQLite → PostgreSQL
+data migration command
 (`python -m app.data_migration`) is available for operators. See
 [SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
 for prerequisites, commands, verification and the remaining cutover steps.
@@ -98,17 +99,38 @@ the static frontend must be configured at the reverse proxy that terminates
 TLS and serves `frontend/`; the app does not send HSTS because it cannot know
 whether a request arrived over HTTPS.
 
-### Agent Runner (C1a — contract only, disabled by default)
+### Agent Runner (C1–C8 contracts and persistence; execution not implemented)
 
-No Agent Runner execution, sandbox, worktree, Git lifecycle, network access,
-or credential provisioning is implemented. The C1a safety boundary
-(`app/agent_runner.py`) is disabled when `AGENT_RUNNER_ENABLED` is unset or
-blank; explicit `false`/`0`/`no`/`off` keeps it disabled, invalid values raise
-`AgentRunnerConfigurationError` (fail closed), and even `true` cannot execute
-anything because no executor exists. Any execution request is refused before
-side effects and audited as `agent_runner.execution.denied`. See
-[ADR 0002: Agent Runner contract](docs/adr/0002-agent-runner-contract.md) for
-the guardrails and unresolved product decisions.
+The Agent Runner branch implements contracts and persistence under
+`app/agent_runner.py` and `app/agent_runs/`, added by migrations
+`0004_agent_runs`, `0005_agent_lifecycle_persistence`,
+`0006_agent_operation_intent` and `0007_agent_operation_intent_hardening`:
+the disabled-by-default Runner boundary and pure request/approval lifecycle,
+Agent Run claim/lease/fencing persistence, non-executable Worker
+selection/claim, prototype in-process Worker trust and isolation policy
+validation, the pure execution lifecycle contract and its persistence, the
+operation-intent/reconciliation contract and persistence, and the pure Worker
+credential admission gate. Worker credential admission
+(`worker.admit_worker_credential`) is a prototype/in-process verification
+boundary using an explicitly supplied in-memory `WorkerIdentityAuthority`;
+`worker.resolve_worker_principal` remains fail-closed.
+
+`AgentRunner` remains disabled by default: it is disabled when
+`AGENT_RUNNER_ENABLED` is unset or blank, explicit `false`/`0`/`no`/`off`
+keeps it disabled, invalid values raise `AgentRunnerConfigurationError` (fail
+closed), and even `true` cannot execute anything because no executor exists.
+Any execution request is refused before side effects and audited as
+`agent_runner.execution.denied`.
+
+**Not implemented:** real Worker execution, container isolation/sandbox
+enforcement, worktree creation, Git delivery and PR creation are **NOT**
+implemented. There is no Agent Runner HTTP endpoint, scheduler, Worker loop,
+dispatcher, network access or credential provisioning, and no production trust
+anchor or real Worker credentials exist. Do not provision real Worker
+credentials. See
+[ADR 0002: Agent Runner contract](docs/adr/0002-agent-runner-contract.md) and
+[ADR 0012: Worker trust and runtime isolation readiness](docs/adr/0012-worker-trust-runtime-readiness.md)
+for the guardrails, prototype boundaries and unresolved product decisions.
 
 ## Authentication and onboarding
 
@@ -241,14 +263,16 @@ receives `403` and changes nothing when it attempts `spec → ready` or
 the person who moved a card may also approve it is an open instructor
 decision.
 
-New SQLite databases bootstrap the three-role constraint and the
-`cards.assignee_id` column automatically. Databases created before the
-Batch A/B changes keep the old schema (the bootstrap uses `CREATE TABLE IF
+New SQLite databases bootstrap the three-role constraint, the
+`cards.assignee_id` column and the Agent Runner tables automatically.
+Existing databases keep their old schema (the bootstrap uses `CREATE TABLE IF
 NOT EXISTS`), so an operator must bring them to the current head
-`0003_assignee_identity` before running this build: agent rows need the
-`0002_agent_role` constraint, and card reads require the
-`0003_assignee_identity` column. There is no automatic startup migration;
-see [SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
+`0007_agent_operation_intent_hardening` before running this build: agent rows
+need `0002_agent_role`, card reads require `0003_assignee_identity`, and the
+Agent Runner claim, lifecycle and operation-intent tables come from
+`0004_agent_runs` through `0007_agent_operation_intent_hardening`. There is no
+automatic startup migration; see
+[SQLite to PostgreSQL data migration](docs/sqlite-to-postgres-data-migration.md)
 for the reviewed Alembic workflow.
 
 ## Endpoints
@@ -337,7 +361,10 @@ database-authoritative card, comment, assistant and PRD reads and writes
 independent connections, threads, and — via opt-in suites — a live PostgreSQL
 rehearsal database). PostgreSQL support is implemented and rehearsal-tested
 but not activated: SQLite remains the default and production backend, and
-no production cutover has been approved or performed.
+no production cutover has been approved or performed. The Agent Runner branch
+also contains C1–C8 contract/persistence modules (migrations `0004_agent_runs`
+through `0007_agent_operation_intent_hardening`) but no execution runtime;
+`AgentRunner` remains disabled by default (see "Agent Runner" above).
 
 ## API Usage Examples
 

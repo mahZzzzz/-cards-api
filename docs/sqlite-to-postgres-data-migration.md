@@ -9,15 +9,21 @@
   `tests/test_postgres_live*` suites; **not** the default backend — SQLite
   remains the runtime and production database.
 - **Production readiness:** not claimed. Online Alembic migrations remain
-  disabled, this command has no automated live-server test, and no
-  production cutover has been approved or performed.
+  disabled; production PostgreSQL preparation requires explicitly reviewed
+  offline SQL and operator approval. This command has no automated live-server
+  test, and no production cutover has been approved or performed.
 
 ## What this migration copies
 
 The command copies every persisted application table into a fresh PostgreSQL
-schema created by the Alembic chain (baseline `0001_initial`,
-`0002_agent_role` widening `users.role` to accept `agent`, and
-`0003_assignee_identity` adding the `cards.assignee_id` user FK):
+schema created by the Alembic chain: baseline `0001_initial`,
+`0002_agent_role` widening `users.role` to accept `agent`,
+`0003_assignee_identity` adding the `cards.assignee_id` user FK,
+`0004_agent_runs` adding Agent Run claim/audit tables,
+`0005_agent_lifecycle_persistence` adding lifecycle/transition tables,
+`0006_agent_operation_intent` adding operation-intent/audit tables, and
+`0007_agent_operation_intent_hardening` closing reason and fingerprint CHECK
+constraints (current head):
 
 | Table | Preserved data |
 |---|---|
@@ -25,6 +31,12 @@ schema created by the Alembic chain (baseline `0001_initial`,
 | `sessions` | token hashes, user IDs, expiry timestamps |
 | `cards` | IDs, titles, descriptions, statuses, free-text assignees, and `assignee_id` references |
 | `comments` | IDs, card IDs, authors, text |
+| `agent_runs` | IDs, card/agent/requester references, idempotency keys, claim states, fencing tokens, lease/heartbeat/created/updated timestamps |
+| `agent_run_events` | run/card/agent/actor IDs, event/outcome/reason codes, timestamps (sanitized audit rows) |
+| `agent_run_lifecycle` | run/card/agent/worker references, lifecycle state, transition sequence, recovery flags and timestamps |
+| `agent_run_lifecycle_transitions` | transition sequences/IDs, from/to states, reason/event codes, actor/worker references, timestamps |
+| `agent_run_operation_intents` | operation IDs/types, request fingerprints, run/worker/fencing/lifecycle references, state/version, reconciliation metadata, timestamps |
+| `agent_run_operation_intent_events` | operation/event sequences, state transitions, reason/event codes, actor/worker references, metadata, timestamps |
 | `counters` | `next_card_id`, `next_comment_id` and any other counter rows |
 | `login_attempts` | attempt keys, failure counts, windows, lock timestamps |
 | `ai_usage` | user IDs, routes, quota windows, request counts |
@@ -40,7 +52,8 @@ timestamps, rehash passwords, rotate sessions or reset counters.
    opens every accepted source with SQLite `mode=ro` plus `PRAGMA query_only`.
 2. **An empty PostgreSQL target** prepared by the Alembic chain through the
    application's head revision. The
-   command checks `alembic_version` is exactly `0003_assignee_identity`, checks every
+   command checks `alembic_version` is exactly
+   `0007_agent_operation_intent_hardening`, checks every
    table and column, and refuses any target table containing rows.
 3. **The psycopg driver** when a real target is used. It is pinned in
    `requirements.txt` (`psycopg[binary]==3.3.10`), so installing the project
@@ -53,16 +66,18 @@ timestamps, rehash passwords, rotate sessions or reset counters.
 ### Preparing the target schema
 
 Online PostgreSQL Alembic migrations are still blocked by
-`migrations/env.py`. Until that changes, generate the DDL offline and apply it
-with `psql`:
+`migrations/env.py`. Production PostgreSQL preparation therefore requires
+explicitly reviewed offline SQL and operator approval: generate the DDL
+offline, review the complete chain through the current head, and apply it with
+`psql`:
 
 ```bash
 alembic -x db_url=postgresql+psycopg://user@host/cards upgrade head --sql
 # Review the SQL, then apply it to the empty target with psql.
 ```
 
-Verify the target reports `0003_assignee_identity` (the current head) before
-migrating.
+Verify the target reports `0007_agent_operation_intent_hardening` (the current
+head) before migrating.
 
 ## Commands
 
@@ -121,7 +136,10 @@ prints `Migration committed.` and a secret-free summary.
 - **Consistent snapshot.** The source is copied inside one SQLite read
   transaction and fully validated before the target is touched.
 - **Dependency order.** Inserts follow `users` → `sessions` → `cards` →
-  `comments` → `counters` → `login_attempts` → `ai_usage`.
+  `comments` → `agent_runs` → `agent_run_events` → `agent_run_lifecycle` →
+  `agent_run_lifecycle_transitions` → `agent_run_operation_intents` →
+  `agent_run_operation_intent_events` → `counters` → `login_attempts` →
+  `ai_usage`.
 - **Counter and ID continuity.** Source counters must be at least
   `MAX(id) + 1`; otherwise the command refuses instead of guessing. Counter
   rows are copied verbatim, and the `cards`, `comments` and `users` serial
@@ -161,6 +179,12 @@ SELECT 'users' AS table_name, COUNT(*) FROM users
 UNION ALL SELECT 'sessions', COUNT(*) FROM sessions
 UNION ALL SELECT 'cards', COUNT(*) FROM cards
 UNION ALL SELECT 'comments', COUNT(*) FROM comments
+UNION ALL SELECT 'agent_runs', COUNT(*) FROM agent_runs
+UNION ALL SELECT 'agent_run_events', COUNT(*) FROM agent_run_events
+UNION ALL SELECT 'agent_run_lifecycle', COUNT(*) FROM agent_run_lifecycle
+UNION ALL SELECT 'agent_run_lifecycle_transitions', COUNT(*) FROM agent_run_lifecycle_transitions
+UNION ALL SELECT 'agent_run_operation_intents', COUNT(*) FROM agent_run_operation_intents
+UNION ALL SELECT 'agent_run_operation_intent_events', COUNT(*) FROM agent_run_operation_intent_events
 UNION ALL SELECT 'counters', COUNT(*) FROM counters
 UNION ALL SELECT 'login_attempts', COUNT(*) FROM login_attempts
 UNION ALL SELECT 'ai_usage', COUNT(*) FROM ai_usage;
@@ -176,6 +200,17 @@ WHERE u.id IS NULL;
 SELECT COUNT(*) AS orphan_ai_usage
 FROM ai_usage a LEFT JOIN users u ON u.id = a.user_id
 WHERE u.id IS NULL;
+
+SELECT COUNT(*) AS orphan_agent_runs
+FROM agent_runs r
+LEFT JOIN cards c ON c.id = r.card_id
+LEFT JOIN users a ON a.id = r.agent_id
+LEFT JOIN users q ON q.id = r.requested_by
+WHERE c.id IS NULL OR a.id IS NULL OR q.id IS NULL;
+
+SELECT COUNT(*) AS orphan_agent_run_events
+FROM agent_run_events e LEFT JOIN agent_runs r ON r.id = e.run_id
+WHERE e.run_id IS NOT NULL AND r.id IS NULL;
 
 SELECT * FROM counters ORDER BY name;
 
@@ -223,7 +258,8 @@ allocated card/comment ID must not be lower than the highest existing ID.
   post-activation rollback procedure. A production cutover additionally
   requires the approvals listed in architecture.md §16.
 - **Online PostgreSQL Alembic migrations remain disabled.** The target schema
-  must be created from reviewed offline SQL for now.
+  must be created from explicitly reviewed offline SQL with operator approval
+  for now.
 - **Empty target only.** There is no merge, upsert, delta or partial import.
   Re-running after a committed migration is refused by the emptiness check.
 - **In-memory staging.** All source rows are held in memory for validation and

@@ -7,8 +7,10 @@ vanilla-JS frontend.
 **Document status:** revised against the current tree after milestones M-1
 through M-12, the instructor findings N-1 through N-4, the N-7 documentation
 alignment, the PostgreSQL/Alembic preparation and Batch D1–D5 work on
-`feature/postgresql-alembic`, and the M-13 Build A catch-all exception
-handler. Cards now follows the Router → Service →
+`feature/postgresql-alembic`, the M-13 Build A catch-all exception handler,
+and the Agent Runner C1–C8 contract/persistence work on
+`feature/agent-runner` (Alembic head `0007_agent_operation_intent_hardening`).
+Cards now follows the Router → Service →
 Repository structure recorded in
 `docs/adr/0001-router-service-repository.md`; Comments, PRD and Assistant are
 only partly extracted. PostgreSQL preparation is implemented as described in
@@ -16,7 +18,13 @@ only partly extracted. PostgreSQL preparation is implemented as described in
 opt-in `tests/test_postgres_live*` suites against a disposable rehearsal
 database, but online PostgreSQL Alembic migrations remain disabled, no
 production data migration has been performed, and production cutover is
-**not** approved or complete. The six product policies
+**not** approved or complete. Production PostgreSQL preparation requires
+explicitly reviewed offline SQL and operator approval. The Agent Runner has
+implemented contracts and additive persistence (migrations `0004_agent_runs`
+through `0007_agent_operation_intent_hardening`) but no execution runtime:
+`AgentRunner` remains disabled by default and real Worker execution,
+container isolation, worktree creation, Git delivery and PR creation are
+**not** implemented (§22). The six product policies
 reviewed in N-7 are recorded as confirmed in `spec.md` and in §7 and §14
 below. Everything labelled *Implemented* below exists in the code cited.
 Anything labelled *Proposed* or *planned* is a recommendation and is **not**
@@ -27,11 +35,13 @@ changed its decision record, not its behavioural rules.
 `app/cards/repository.py`, `app/state.py`, `app/sql.py`,
 `app/postgres_adapter.py`, `app/data_migration/`, `app/auth.py`,
 `app/security_logging.py`, `app/models.py`, `database.py`, `migrations/`,
-`alembic.ini`, `importer.py`, `prd_service.py`, `assistant_service.py`,
-`llm.py`, `embeddings.py`, `schemas.py`, `frontend/app.js`,
-`frontend/index.html`, `scripts/`, `requirements.txt`, `pytest.ini`, `tests/`,
-`.github/workflows/tests.yml`, `docs/adr/0001-router-service-repository.md`,
-`docs/sqlite-to-postgres-data-migration.md`, `README.md`, `.gitignore`.
+`alembic.ini`, `app/agent_runner.py`, `app/agent_runs/`, `importer.py`,
+`prd_service.py`, `assistant_service.py`, `llm.py`, `embeddings.py`,
+`schemas.py`, `frontend/app.js`, `frontend/index.html`, `scripts/`,
+`requirements.txt`, `pytest.ini`, `tests/`, `.github/workflows/tests.yml`,
+`docs/adr/0001-router-service-repository.md`, `docs/adr/0002-*` through
+`docs/adr/0012-*`, `docs/sqlite-to-postgres-data-migration.md`, `README.md`,
+`.gitignore`.
 
 **Legends.** Status: *Implemented* (control present in code and exercised by a
 named test), *Partial* (control present with a known limitation), *Open* (no
@@ -80,7 +90,9 @@ approved nor performed.
 | `app/sql.py` | Dialect-neutral SQL execution seam; `?` placeholders translated to `%s` for PostgreSQL | `execute`, `translate_placeholders`, `backend_for` |
 | `app/postgres_adapter.py` | PostgreSQL DB-API and row adapter, wired into `get_connection` whenever `DATABASE_URL` selects PostgreSQL | `PostgresConnection`, `Row`, `Cursor` |
 | `app/data_migration/` | Operator-only, explicitly invoked SQLite → PostgreSQL data copy command | `python -m app.data_migration`, `migrate`, `open_target` |
-| `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role` + `0003_assignee_identity`; SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial`, `0002_agent_role`, `0003_assignee_identity` |
+| `migrations/`, `alembic.ini` | Alembic chain: baseline `0001_initial` + `0002_agent_role` + `0003_assignee_identity` + `0004_agent_runs` + `0005_agent_lifecycle_persistence` + `0006_agent_operation_intent` + `0007_agent_operation_intent_hardening` (current head); SQLite online migrations; PostgreSQL offline SQL only | `migrations/env.py`, `run_migrations_online`, `0001_initial` through `0007_agent_operation_intent_hardening` |
+| `app/agent_runner.py` | Disabled-by-default Agent Runner configuration/refusal boundary plus pure C1b request/approval lifecycle; no executor, network client, credential provisioning, worktree/Git, persistence or route | `AgentRunnerConfig`, `parse_agent_runner_config`, `AgentRunner.request_execution`, `AgentRunnerDisabledError`, `AgentRunnerUnavailableError` |
+| `app/agent_runs/` | Non-executable Agent Runner contracts and persistence: Run claim/lease/fencing service/repository, Worker selection/claim and prototype credential admission, in-memory trust prototype and isolation policy validation, pure execution lifecycle and its persistence, and operation-intent/reconciliation persistence; no runtime, dispatcher, container, Git or network operation | `service.py`, `repository.py`, `worker.py`, `trust.py`, `isolation.py`, `lifecycle.py`, `lifecycle_persistence.py`, `operation_intent.py` |
 | `database.py` | Connection factory and backend selection, schema bootstrap, PostgreSQL startup preflight, auth/session/rate-limit/quota SQL, Cards compatibility wrappers | `DB_PATH`, `parse_database_url`, `get_connection`, `initialize_database`, `preflight_postgres`, `consume_ai_quotas` |
 | `app/auth.py` | Password hashing, token issue/verify, login/logout/me, role dependency, bootstrap admin | 19-38, 55-165, 168-183, 234-324, 327-351, 354-456 |
 | `app/models.py` | Pydantic contracts, status enum, transition table, agent-forbidden transition set, assignment exclusivity, text validation | 6-21, 51-84, 96-138 |
@@ -140,9 +152,13 @@ When `DATABASE_URL` explicitly selects PostgreSQL, `get_connection` serves
 that backend through `app/postgres_adapter` instead (see below); today the
 deployed application runs on SQLite.
 Tables: `cards`, `comments`, `counters`, `users`, `sessions`,
-`login_attempts`, `ai_usage` (`initialize_database`). Foreign keys are enabled
-per SQLite connection (`_configure_connection`); `comments.card_id` references
-`cards.id`. Card and comment IDs are allocated from the persisted `counters`
+`login_attempts`, `ai_usage`, plus the Agent Runner tables `agent_runs`,
+`agent_run_events`, `agent_run_lifecycle`,
+`agent_run_lifecycle_transitions`, `agent_run_operation_intents` and
+`agent_run_operation_intent_events` (`initialize_database`). Foreign keys are
+enabled per SQLite connection (`_configure_connection`); `comments.card_id`
+references `cards.id`. Card and comment IDs are allocated from the persisted
+`counters`
 table inside the inserting transaction (`database.allocate_counter` used by
 `app/cards/repository.py`), so deleted IDs are never reused and a failed
 insert rolls the allocation back (`spec.md`); counters self-heal from the
@@ -180,13 +196,14 @@ still the default and production database:
 - PostgreSQL receives no SQLite `PRAGMA` statements. `initialize_database`
   never creates PostgreSQL tables: when PostgreSQL is selected it runs
   `preflight_postgres`, a read-only startup check that opens one connection,
-  verifies the seven baseline tables (via `to_regclass`, so `search_path`
-  visibility matches the application's unqualified queries) and that
-  `alembic_version` contains exactly the application's head revision
-  (`0003_assignee_identity`, the current head), then closes it. Missing
-  tables, a missing or empty revision, an unexpected revision and inspection
-  failures raise `PostgresPreflightError` without echoing the URL or
-  credentials; connection and driver failures keep their existing error
+  verifies the required application tables (13: the seven baseline tables plus
+  the six Agent Runner tables, via `to_regclass`, so `search_path` visibility
+  matches the application's unqualified queries) and that `alembic_version`
+  contains exactly the application's head revision
+  (`0007_agent_operation_intent_hardening`, the current head), then closes
+  it. Missing tables, a missing or empty revision, an unexpected revision and
+  inspection failures raise `PostgresPreflightError` without echoing the URL
+  or credentials; connection and driver failures keep their existing error
   behaviour. Schema changes remain an explicit Alembic operation.
 - The Alembic baseline `0001_initial` reproduces the legacy seven-table schema
   for SQLite online migrations and for PostgreSQL offline SQL generation.
@@ -197,8 +214,25 @@ still the default and production database:
   `cards.assignee_id` with a foreign key to `users.id` (inline
   `ADD COLUMN ... REFERENCES` on SQLite, named constraint on PostgreSQL),
   preserving all existing card rows and their free-text assignees.
+  The `0004_agent_runs` revision (C1d-1b) adds the additive `agent_runs` and
+  `agent_run_events` tables for the non-executable claim/lease/fencing
+  contract, with a partial unique index enforcing at most one active run per
+  card and no prompt/command/output/credential columns.
+  The `0005_agent_lifecycle_persistence` revision (C5b) adds the additive
+  `agent_run_lifecycle` and append-only `agent_run_lifecycle_transitions`
+  tables for the pure C4 lifecycle contract.
+  The `0006_agent_operation_intent` revision (C6b) adds the additive
+  `agent_run_operation_intents` and `agent_run_operation_intent_events`
+  tables for durable operation-intent and reconciliation records.
+  The `0007_agent_operation_intent_hardening` revision (C7b) closes three
+  database CHECK gaps on those operation-intent tables: the allowed
+  reconciliation-reason values and 64-lowercase-hex request fingerprint;
+  SQLite rebuilds the two tables in one transaction preserving all rows,
+  while PostgreSQL offline SQL adds and validates named CHECK constraints.
   `migrations/env.py` refuses the project's real `cards.db`, and online
-  PostgreSQL migrations remain disabled.
+  PostgreSQL migrations remain disabled; production PostgreSQL preparation
+  requires explicitly reviewed offline SQL applied to the current head
+  `0007_agent_operation_intent_hardening` with operator approval.
 - PostgreSQL-specific SQL branches exist for `RETURNING id` on user inserts,
   advisory-lock quota serialization and composite-key quota pruning. They are
   exercised offline with fakes in the ordinary run, and against a real server
@@ -577,7 +611,7 @@ because the suite is green.
 | **A05 Injection** | SQL injection, command injection, XSS in the static SPA, prompt injection through card text and extracted PDF content | User-influenced SQL values use bound parameters (`?`, translated to `%s` by `app.sql.execute`); remaining f-string SQL interpolates internal table/column identifiers in `database._seed_counter` and the operator-only `app.data_migration` tooling, never request input; `importer.py` invokes Tesseract with a fixed argument list, no shell and a timeout; uploads and OCR page images use per-request `tempfile.TemporaryDirectory()` directories; frontend builds DOM with `textContent`/`replaceChildren` (single clear-only `innerHTML` sink); SSRF is not applicable because no user URL is fetched | **Partial** | `database.py`, `importer.py`, `app/main.py:preview_prd`, `frontend/app.js`; `tests/test_cards.py` | Prompt injection remains advisory-only (§12.1); the `_seed_counter` and data-migration f-string identifier interpolation is limited to internal schema/table constants and must not be extended to request data; Pydantic bodies echo submitted text; no output encoding if the API ever serves HTML |
 | **A06 Insecure Design** | Abuse economics: expensive AI/OCR work, destructive operations without lifecycle controls, coarse roles, weak input validation | `_enforce_ai_quota` rejects before any expensive work; PDF size/page/text caps; `AssistantMessage` ≤4000 chars; AI may only propose, and proposals are revalidated server-side and need explicit confirmation; tool budget enforced; blank/invisible-only text rejected by `_has_meaningful_text` (N-4) | **Partial** | `app/main.py:_enforce_ai_quota`, `database.py:consume_ai_quotas`, `assistant_service.py`, `app/models.py:_has_meaningful_text`; `tests/test_ai_limits.py`, `tests/test_prd_preview.py`, `tests/test_assistant.py`, `tests/test_blank_text_validation.py` | Design still assumes one tenant, one process and one host; no account lifecycle (registration, reset, MFA); admin `DELETE` is unthrottled; quotas are fixed-window, per-host and subject to the 10 000-row eviction cap |
 | **A07 Authentication Failures** | Password spraying and brute force, credential stuffing, session hijack, weak first-admin secret | Per (IP, username) limit of 5 failures/15 min with a 15-min lockout, plus the N-3 aggregate 20 failures/15 min per IP across all usernames; both checked before verification; `429` with `Retry-After`; `_client_ip` ignores `X-Forwarded-For`/`X-Real-IP`; `DUMMY_PASSWORD_HASH` timing parity; generic `401` + `WWW-Authenticate`; `TOKEN_TTL_SECONDS` and logout revocation; bootstrap admin fail-fast with a 15-character minimum | **Partial** | `app/auth.py:_login_attempt_key`, `_ip_attempt_key`, `login`, `ensure_bootstrap_admin`; `tests/test_auth.py::test_n3_rotating_usernames_trigger_aggregate_ip_lockout`, `::test_n3_aggregate_lockout_expires_after_window`, `::test_n3_per_ip_username_limit_and_success_unchanged`, `::test_n3_forwarded_headers_cannot_bypass_ip_lockout`, `::test_n3_application_startup_fails_on_short_bootstrap_password` | No MFA, password rotation or self-service reset; tokens live 8 h unless revoked; buckets are keyed on the TCP peer, so behind an unconfigured proxy all users share one limit; `LOGIN_ATTEMPT_MAX_ROWS` eviction can drop entries under a wide spray; no backoff or CAPTCHA; the bootstrap policy checks length only — no composition, breach-list or rotation rule |
-| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the baseline tables and the application's head revision (`0003_assignee_identity`), but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
+| **A08 Software or Data Integrity Failures** | Unverified code, models or input mutating the board; silent row corruption; CI tampering | Model output must validate against `Breakdown`/proposal Pydantic models; proposals are never auto-persisted and fail closed on budget exhaustion; `%PDF-` magic-byte, extension, size and page checks; `_parse_stored_hash` refuses malformed hashes; `delete_card` and counters are transactional; CI limited to `contents: read` | **Partial** | `schemas.py`, `assistant_service.py`, `app/main.py:preview_prd`, `app/auth.py:_parse_stored_hash`, `database.py:delete_card`, `_seed_counter`; `tests/test_assistant.py::test_llm_failure_returns_503_without_writes`, `tests/test_persistence.py` | No signature or hash verification of dependencies, model weights or the Tesseract binary; no artifact provenance/attestation; startup only runs `initialize_database` — on PostgreSQL the read-only `preflight_postgres` verifies connectivity, the required tables and the application's head revision (`0007_agent_operation_intent_hardening`), but SQLite has no schema-revision or startup integrity check and the Alembic baseline stays operator-invoked; no documented backup/restore |
 | **A09 Security Logging and Alerting Failures** | Attacks invisible to operators, log injection, secrets in logs, no alert path | `configure_security_logging` wires the dedicated `cards.security` logger during `lifespan` (N-1); `log_security_event` emits bounded, control-char-stripped JSON; authenticated actors are identified by ID only, while failed/rate-limited logins include the submitted username as bounded metadata; secrets and raw request targets are excluded; events cover token rejection, login failed/rate-limited/succeeded, logout, `authz.denied`, card deletion, both audited AI `503` paths (`ai.prd.unavailable`, `ai.assistant.unavailable`), unexpected PRD fall-back failures via `ai.prd.unexpected_failure` since M-13 Build B, every unhandled request failure via `request.unhandled_error` since M-13 Build A, and every successful card creation, update (with `status_changed`/`from_status`/`to_status` marking real moves) and comment creation via `card.created`, `card.updated` and `comment.created` since M-13 Build C | **Partial** | `app/security_logging.py`, `app/main.py` lifespan, `app/auth.py`, `app/main.py:preview_prd`, `assistant_service`, `app/cards/router.py:create_card`, `update_card`, `app/main.py:create_comment`; `tests/test_security_audit_log.py::test_lifespan_configures_security_logger_at_info`, `::test_audit_events_never_contain_secrets`, `::test_untrusted_username_is_sanitized_and_bounded`, `::test_login_rate_limit_is_audited`, `::test_card_creation_is_audited_once`, `::test_card_status_transition_is_audited_within_one_event`, `::test_comment_creation_is_audited_once_without_text`, `::test_card_mutations_are_audited_once_as_deployed`, `tests/test_prd_preview.py::test_prd_model_failure_is_logged_once_without_details`, `tests/test_prd_preview_error_sanitization.py::test_unexpected_breakdown_failure_is_audited_exactly_once`, `tests/test_auth.py::test_n3_login_never_leaks_secrets`, `tests/test_unhandled_exception_handling.py::test_unhandled_exception_emits_exactly_one_sanitized_audit_event` | Logging is not alerting: no shipping, retention policy, alert threshold or correlation ID; AI `429` quota rejections and the failed card-update/comment paths (`404`/`409`/`422`) are unaudited; outside the M-13 Build A catch-all and the M-13 Build B unexpected-PRD fall-back no traceback is recorded (`logger.exception` appears only in those two places); `login` swallows rehash failures silently |
 | **A10 Mishandling of Exceptional Conditions** | Error bodies leaking internals, inconsistent codes, crash paths, state left inconsistent by a failure | N-2 resolved the AI paths: `assistant_chat` catches `Exception` and `prd` catches model `RuntimeError`, both returning a generic `503` plus a sanitized audit event; `llm.py` keeps only `type(error).__name__`; OCR unavailability maps to `503`; `consume_ai_quotas` rolls back so a rejected request consumes nothing; deletions are transactional; since M-13 Build A a catch-all `Exception` handler in `app/main.py:create_app` answers every remaining unexpected failure (a SQLite `OperationalError`, a missing-`GROQ_API_KEY` `KeyError`) with a fixed generic JSON 500 carrying the security headers, logging the traceback internally and emitting exactly one `request.unhandled_error` audit event; since M-13 Build B the three `preview_prd` `detail=str(error)` handlers return only an allow-listed explicitly specified message (`PRD_VALIDATION_DETAILS`), a limit message rebuilt from the two fixed templates, or a safe fallback (`PRD_INVALID_PDF_DETAIL`, `PRD_LIMIT_ERROR_DETAIL`, `PRD_PROCESSING_ERROR_DETAIL`), an unexpected fall-back logging one traceback and exactly one type-name-only `ai.prd.unexpected_failure` event | **Partial** | `app/main.py:assistant_chat`, `preview_prd`, `app/main.py:create_app` handler, `llm.py:chat_completion`, `structured_completion`, `database.py:consume_ai_quotas`; `tests/test_assistant.py::test_llm_does_not_log_raw_provider_exception_text`, `tests/test_prd_preview.py::test_prd_model_failure_returns_generic_503`, `::test_ocr_unavailable_503_detail_is_unchanged`, `tests/test_ai_limits.py`, `tests/test_unhandled_exception_handling.py`, `tests/test_prd_preview_error_sanitization.py` | Still open: `reload_storage_from_db` can fail startup on a corrupt row; no retry/backoff for transient provider or database errors |
 
@@ -690,6 +724,7 @@ separate ADR file).
 | AD-12 | Frontend kept as a separate static client using header auth | No CSRF surface; host must supply its own headers |
 | AD-13 | Cards vertical slice with domain errors in the service and HTTP mapping in the router | Testable rules and pinned OpenAPI contract; new endpoints must repeat the mapping (ADR 0001) |
 | AD-14 | PostgreSQL prepared behind explicit seams: validated `DATABASE_URL`, an opted-in psycopg connection path, dialect-neutral SQL, Alembic baseline, data-migration tooling; the runtime path was verified live by opt-in suites against a disposable rehearsal database | SQLite remains the default; no production cutover has been approved or performed, online Alembic migrations stay disabled, and the migration command has no automated live-server test |
+| AD-15 | Agent Runner C1–C8 contract and persistence layer behind additive migrations `0004_agent_runs` through `0007_agent_operation_intent_hardening`; `AgentRunner` remains default-disabled and Worker admission is an in-process prototype (ADR 0002–0012) | Adds claim, lifecycle, operation-intent and sanitized audit persistence plus pure policy/validation contracts; no execution runtime, container isolation, worktree/Git delivery, PR creation, production trust anchor or real Worker credentials exist (§22) |
 
 **Confirmed product decisions (N-7).** These are approved baseline policies,
 not proposals, and each matches the running code cited. Where a later
@@ -769,8 +804,8 @@ sanitized 500.
   Alembic baseline `0001_initial` with SQLite online migrations and PostgreSQL
   offline DDL only, a read-only PostgreSQL startup preflight
   (`database.preflight_postgres`) that refuses to boot against a database
-  without the baseline tables or the application's head revision
-  (`0003_assignee_identity`), concurrency
+  without the required tables or the application's head revision
+  (`0007_agent_operation_intent_hardening`), concurrency
   safeguards (atomic counter allocation,
   quota/login UPSERTs, SQLite `BEGIN IMMEDIATE`, PostgreSQL advisory-lock and
   composite-key branches), and the
@@ -1013,11 +1048,14 @@ sanitized 500.
   (pinned by `tests/test_agent_role.py`). A SQLite database created before
   Batch A keeps the two-role CHECK until an operator runs the reviewed
   `0002_agent_role` upgrade (and, for card reads, the `0003_assignee_identity`
-  upgrade); startup never migrates. The downgrade fails
+  upgrade); the Agent Runner chain `0004_agent_runs` through
+  `0007_agent_operation_intent_hardening` adds the claim, lifecycle and
+  operation-intent tables. Startup never migrates. The downgrade fails
   while any `agent` row exists, which is the intended fail-closed
   behavior. A PostgreSQL target must be prepared through the current head
-  `0003_assignee_identity` (offline SQL) before this build will boot or accept a
-  data migration against it; no production cutover is implied.
+  `0007_agent_operation_intent_hardening` (reviewed offline SQL with operator
+  approval) before this build will boot or accept a data migration against it;
+  no production cutover is implied.
 - **Evidence.** `tests/test_agent_role.py` and
   `tests/test_agent_authorization.py` were each written failing-first and
   then made green (Batch D red proof: an agent PATCH `spec → ready`
@@ -1253,3 +1291,65 @@ sanitized 500.
   selectable, "Select All", the add confirmation and add-to-board flow are
   unchanged, and no card is auto-unchecked, rejected, or skipped. Versions
   bumped (`ui-logic.js?v=5`, `app.js?v=8`, `style.css?v=3`).
+
+---
+
+## 22. Agent Runner contracts and persistence (C1–C8, non-executable)
+
+The `feature/agent-runner` branch contains the Agent Runner contract and
+persistence layer recorded in ADRs 0002–0012. It is **not** an execution
+runtime: `AgentRunner` remains disabled by default and every execution request
+is refused before side effects.
+
+- **C1 — contract and claim persistence.** `app/agent_runner.py` holds the
+  disabled-by-default configuration/refusal boundary (`AGENT_RUNNER_ENABLED`
+  unset/blank is disabled, explicit false values keep it disabled, invalid
+  values raise `AgentRunnerConfigurationError`, and even `true` raises
+  `AgentRunnerUnavailableError` because no executor exists) and the pure C1b
+  request/approval lifecycle; every refusal emits one sanitized
+  `agent_runner.execution.denied` audit event. C1d adds the non-executable
+  Agent Run claim/lease/fencing service and repository
+  (`app/agent_runs/service.py`, `repository.py`) backed by migration
+  `0004_agent_runs` (`agent_runs`, `agent_run_events`).
+- **C2 — Worker selection/claim.** `app/agent_runs/worker.py` implements
+  bounded deterministic Ready-card candidate selection and assignment-scoped
+  atomic claiming with idempotency and explicit stale-lease recovery. It
+  starts no worker loop, scheduler or dispatcher and exposes no route.
+- **C3 — trust prototype and isolation policy.** `app/agent_runs/trust.py`
+  implements an in-memory prototype `WorkerIdentityAuthority` (issuance,
+  verification, expiry, revocation, rotation and sealed
+  `trust.WorkerPrincipal`); `app/agent_runs/isolation.py` validates workspace,
+  container, network, credential-placement, fencing and cleanup policies.
+  These are pure policy/validation boundaries, not production authentication
+  or sandbox enforcement.
+- **C4–C5 — execution lifecycle contract and persistence.**
+  `app/agent_runs/lifecycle.py` defines the deterministic non-executable
+  lifecycle state machine, and `app/agent_runs/lifecycle_persistence.py`
+  persists it with migration `0005_agent_lifecycle_persistence`
+  (`agent_run_lifecycle`, `agent_run_lifecycle_transitions`), optimistic
+  concurrency, idempotency and append-only sanitized audit records.
+- **C6–C7 — operation intent and schema hardening.**
+  `app/agent_runs/operation_intent.py` persists durable operation intents,
+  canonical request fingerprints, outcomes and sealed reconciliation evidence
+  via migration `0006_agent_operation_intent`
+  (`agent_run_operation_intents`, `agent_run_operation_intent_events`).
+  Migration `0007_agent_operation_intent_hardening` closes the reason and
+  64-hex fingerprint CHECK constraints without rewriting existing rows.
+- **C8 — Worker credential admission prototype.** `worker.admit_worker_credential`
+  is a pure verification/admission gate that accepts an explicitly supplied
+  in-memory `trust.WorkerIdentityAuthority` and credential, requires a known
+  Worker scope, optionally binds the expected Worker ID, and returns only a
+  sealed `trust.WorkerPrincipal` or a sanitized failure. It is a
+  prototype/in-process verification boundary: credentials and authority state
+  are in-memory only, `worker.resolve_worker_principal` remains fail-closed,
+  and no production trust anchor, credential issuance/provisioning,
+  revocation store or Worker authentication service exists.
+
+**Not implemented:** real Worker execution, container/sandbox isolation
+enforcement, worktree creation, branch/commit/push Git delivery, pull-request
+creation, network enforcement, credential provisioning, Worker loop,
+scheduler, dispatcher, heartbeat/renewal runtime, Agent Runner HTTP route and
+production trust anchor. No real Worker credentials exist and none may be
+provisioned. The five-stage human card workflow, API, frontend and existing
+`agent` account role are unchanged by this branch's contract/persistence
+work.
